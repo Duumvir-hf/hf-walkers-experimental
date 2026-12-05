@@ -33,6 +33,8 @@ const REACH_MARGIN: f32 = 0.9;
 const STALE_PLANT: f32 = 200.0;
 /// Stop walking when the hull has tipped this far (radians) from how it started.
 const TIP_LIMIT: f32 = 0.6;
+/// A hull or hip this far above the terrain is in the air, not standing on it.
+const AIRBORNE_GAP: f32 = 100.0;
 
 /// One leg of the trot.
 #[derive(Clone, Copy, Debug)]
@@ -81,6 +83,31 @@ struct Walk {
 static RUN: Mutex<Option<Walk>> = Mutex::new(None);
 /// One line per distinct setup problem.
 static LAST_COMPLAINT: Mutex<Option<&'static str>> = Mutex::new(None);
+/// The creature whose "waiting for the ground" line was already printed.
+static WAITING_FOR: Mutex<usize> = Mutex::new(0);
+
+/// True when the hull and every leg hip sit close to the terrain under them.
+///
+/// The trot pins its plants where the feet happen to be, so taking the model mid-air would pin
+/// every plant in the sky: the parachute drop, the pre-combat card and the strategic map all show
+/// the ship far above the terrain the battle will use.
+fn on_ground(creature: usize) -> bool {
+    let Some(hull) = crate::battle::creature_world_point(creature) else {
+        return false;
+    };
+    if !near_ground(gait::ground_under(hull.x) - hull.y) {
+        return false;
+    }
+
+    gait::assemblies(creature).iter().all(|assembly| {
+        gait::hip_point(*assembly).is_some_and(|hip| near_ground(gait::ground_under(hip.x) - hip.y))
+    })
+}
+
+/// True when a point's gap above the terrain (ground minus its y) means it is standing on it.
+fn near_ground(gap: f32) -> bool {
+    gap.is_finite() && gap.abs() <= AIRBORNE_GAP
+}
 
 /// Runs one physics frame of the trot.
 pub(crate) fn tick(config: &'static config::Config, dt: f32) {
@@ -94,6 +121,20 @@ pub(crate) fn tick(config: &'static config::Config, dt: f32) {
 
     let mut run = RUN.lock().unwrap_or_else(|error| error.into_inner());
     if !matches!(run.as_ref(), Some(walk) if walk.creature == creature) {
+        // The plants are taken from the live pose, so the ship must have landed first.
+        if !on_ground(creature) {
+            let mut waiting = WAITING_FOR
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            if *waiting != creature {
+                log::info!(
+                    "hf_walkers: trot waiting for {creature:#x} to stand on the terrain (still in \
+                     the air: parachute, squad card or map)"
+                );
+                *waiting = creature;
+            }
+            return;
+        }
         *run = arm(creature, settings);
     }
 
@@ -104,6 +145,10 @@ pub(crate) fn tick(config: &'static config::Config, dt: f32) {
     walk.elapsed += dt;
 
     if !walk.armed {
+        if !on_ground(walk.creature) {
+            walk.settle = 0.0;
+            return;
+        }
         walk.settle += dt;
         if walk.settle >= SETTLE_SECONDS {
             if !take_models(walk) {
@@ -346,6 +391,12 @@ fn drive(clock: f32, direction: f32, leg: &mut Leg, settings: &config::Gait, dt:
     report.foot = gait::controlled_foot(leg.ik, pose.hip, a1, a2);
     report.error = gait::distance(report.foot, target);
 
+    // A planted foot must not creep with the hull: zero the calf's velocity every frame, so the
+    // hull has to rotate over the held foot instead of sliding over it. The swing releases it.
+    if stance && settings.stance_grip && report.error <= settings.stance_grip_gap {
+        gait::hold_body(leg.assembly.calf);
+    }
+
     report
 }
 
@@ -439,19 +490,24 @@ fn take_models(walk: &mut Walk) -> bool {
 
     for (index, assembly, offset, ik) in seen {
         // The numbers that decide whether the leg can carry the hull at all: the ground under the
-        // hip, the leg's own reach, and the gap between them.
-        let (hip_height, shortfall) = match gait::hip_point(assembly) {
+        // hip, the leg's own reach, and the gap between them. The foot's own clearance says whether
+        // the planted point is touching the terrain or hanging above it.
+        let (hip_height, shortfall, foot_gap) = match gait::hip_point(assembly) {
             Some(hip) => {
                 let ground = gait::ground_under(hip.x);
                 let height = ground - hip.y;
-                (height, height - (ik.l1 + ik.l2))
+                (
+                    height,
+                    height - (ik.l1 + ik.l2),
+                    gait::ground_under(ik.start.x) - ik.start.y,
+                )
             }
-            None => (f32::NAN, f32::NAN),
+            None => (f32::NAN, f32::NAN, f32::NAN),
         };
         log::info!(
             "hf_walkers: trot leg {index} (group {}, phase {offset:.2}) planted at ({:.1}, {:.1}), \
-             thigh {:.1} + calf {:.1} units; hip {hip_height:.1} above the ground, reach {:.1} -> \
-             {:.1}",
+             foot {foot_gap:.1} above the ground, thigh {:.1} + calf {:.1} units; hip {hip_height:.1} \
+             above the ground, reach {:.1} -> {:.1}",
             if offset > 0.25 { "b" } else { "a" },
             ik.start.x,
             ik.start.y,
@@ -609,9 +665,10 @@ fn log_frame(walk: &Walk, report: &[Report], held: Option<f32>) {
         } else {
             format!("swing {:.2}", leg.phase)
         };
+        let clearance = gait::ground_under(leg.foot.x) - leg.foot.y;
         line.push_str(&format!(
-            " | {index} {what} foot ({:.1}, {:.1}) -> ({:.1}, {:.1}) err {:.2}",
-            leg.foot.x, leg.foot.y, leg.target.x, leg.target.y, leg.error
+            " | {index} {what} foot ({:.1}, {:.1}) -> ({:.1}, {:.1}) err {:.2} clr {:.1}",
+            leg.foot.x, leg.foot.y, leg.target.x, leg.target.y, leg.error, clearance
         ));
     }
     line.push_str(&format!(
@@ -626,12 +683,14 @@ fn log_setup(walk: &Walk, settings: &config::Gait) {
     let hull = crate::battle::creature_world_point(walk.creature);
     log::info!(
         "hf_walkers: trot armed on {:#x}: stride {:.1}, period {:.1} s, duty {:.2}, lift {:.1}, \
-         keys {}/{} (vk {}/{})",
+         stance grip {} (gap {:.1}), keys {}/{} (vk {}/{})",
         walk.creature,
         settings.stride,
         settings.period,
         settings.duty,
         settings.lift,
+        if settings.stance_grip { "on" } else { "off" },
+        settings.stance_grip_gap,
         settings.left_key,
         settings.right_key,
         vk(settings.left_key.trim()),
@@ -714,6 +773,24 @@ fn a_swing_starts_and_ends_without_speed() {
     let step = 1e-3_f32;
     assert!((smooth(step) - smooth(0.0)) / step < 0.01);
     assert!((smooth(1.0) - smooth(1.0 - step)) / step < 0.01);
+}
+
+#[test]
+fn a_ship_in_the_air_is_not_on_the_ground() {
+    // The 2026-12-05 logs: a standing battle hull sits 21..28 units above the terrain; the
+    // parachute drop and the squad card put it 800+ above it.
+    assert!(near_ground(21.2));
+    assert!(
+        near_ground(-5.0),
+        "a hull sunk into the terrain is still near it"
+    );
+    assert!(near_ground(28.0));
+    assert!(!near_ground(AIRBORNE_GAP + 1.0));
+    assert!(!near_ground(862.4));
+    assert!(
+        !near_ground(f32::NAN),
+        "an unreadable ground is not standing on it"
+    );
 }
 
 #[test]

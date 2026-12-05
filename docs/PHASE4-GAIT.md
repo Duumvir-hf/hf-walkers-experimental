@@ -450,6 +450,45 @@ What still went wrong:
 The design's thigh names are all `MDL_LEG_WALKER_FAST`, so the designation map cannot tell the four
 apart yet; that is why the user is making the thighs distinct parts.
 
+### Third check (`walkersmall2`, A/B thighs, 2026-12-05 19:44)
+
+`Modloader\logs\Highfleetcracked_2026-12-05_19-44-57.log`, four battles on the multi-joint rig.
+The design now carries distinct `MDL_LEG_WALKER_FAST_A` / `_B` thighs, so the designation map tells
+all four legs apart. What the log shows:
+
+* The trot finds all four legs on two hips (35.7 units apart) and the diagonal groups come out as
+  written: `0.00, 0.50, 0.50, 0.00`.
+* The four legs cycle; each pair alternates stance and swing.
+* Reach is still the design number: the +x pair starts **3.8 short** (hip 27.8 above the terrain,
+  reach 24.1), the -x pair 2.8 short, and the plants the swing asks for land near the terrain.
+* Movement is **not one stride per cycle**. The hull changed x by 1–6 units per 2 s cycle, and while
+  `standing` with `err 0.00` it still crept 2–6 units/s: the terrain under it fell 15 units over
+  74 (11°), and a stance servo only holds the *foot* at its plant — the hull drifts over the feet and
+  the servo follows. That is the traction problem the user described, now measured.
+* Two arming bugs: the trot armed **on the squad card and in the parachute drop**. The last battle
+  took its model at hull y `-954` with the terrain at `199` (860 above it), `err` grew to 182, the
+  stale guard fired, and the next arm repeated the cycle.
+
+Fixes in this build:
+
+* **`on_ground()` gate.** No arming and no settle until the hull and every leg hip are within
+  `AIRBORNE_GAP` (100 units) of the terrain under them; one `trot waiting for ...` line per creature.
+* **`gait.stance_grip`** (default `true`). While a leg is in stance and its foot is within
+  `stance_grip_gap` (2.0 units) of its plant, the calf's b2 velocity is zeroed every frame (linear
+  `+0x40/+0x44`, angular `+0x48`). The servo then no longer absorbs the hull's drift, so the hull has
+  to rotate over a held foot — the user's sticky-feet idea, as a config switch.
+* **Diagnostics.** The per-leg setup line prints `foot N above the ground`, and every frame line
+  prints `clr N` = terrain minus the controlled foot's y, so the next log answers whether a stance
+  foot touches the terrain at all.
+  The setup line also prints the grip state.
+
+What the next check has to answer:
+
+1. Is `clr` near 0 on a stance leg, or do the feet hang?
+2. Does a held key advance the hull by one stride per `period` (5 units/s at 10 / 2.0)?
+3. Does the hull stop creeping downhill while `standing` with the grip on?
+4. Does the grip make the stance joints fight the servo (`err` growing) or hold?
+
 ## Damage and failure
 
 Legs are ordinary damageable parts.
@@ -521,8 +560,12 @@ Two geometric limits matter:
    *Built 2026-12-05* (`mode: "ik"`): foot point on a straight line, both joints driven, `err 0.00`
    in play, hull perfectly still, calf kept level.
 5. **Two-leg gait**: front/rear near pair walks with A/D; measure speed, slip and body height.
-   *Built 2026-12-05* (`gait` section, `src/walk.rs`), awaiting the play check.
+   *Built 2026-12-05* (`gait` section, `src/walk.rs`). First check: the legs cycle, but the hull
+   slides and the plants were sometimes taken in the air; the `on_ground` gate and `stance_grip`
+   are the answer (see *Third check*).
 6. **Four-leg gait**: add the far pair with the diagonal phases; tune torque, stride and depth.
+   *Works on the data side 2026-12-05*: the multi-joint rig walks four legs, phased `0.00/0.50` by
+   the A/B thigh designation.
 7. **Integration**: gear gate, damage fallback, map model untouched, release build.
 
 ## Decisions

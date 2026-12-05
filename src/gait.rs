@@ -77,6 +77,9 @@ const JOINT_SHIFT_A: usize = 0xe4;
 const B2_JOINT_FREQUENCY: usize = 0x80;
 /// `b2Body::sweep.a`, which is what `b2RevoluteJoint_GetJointAngle` reads.
 const B2_BODY_ANGLE: usize = 0x38;
+/// `b2Body::m_linearVelocity` (x, y) and `m_angularVelocity` (`box2d-struct-layouts.md`).
+const B2_LINEAR_VELOCITY: usize = 0x40;
+const B2_ANGULAR_VELOCITY: usize = 0x48;
 /// `Body` local→world point transform: vtable slot `+0xe8` (`Body::get_world_pos`), the same one
 /// the placement code reads the hull centre through. It accumulates the master chain itself.
 const LOCAL_TO_WORLD_SLOT: usize = 0xe8;
@@ -1024,6 +1027,31 @@ pub(crate) fn body_angle(part: usize) -> Option<f32> {
     angle.is_finite().then_some(angle)
 }
 
+/// Zeroes a part's b2 velocity, so a planted foot stays where it is planted.
+///
+/// The physics hook runs before `b2World_Step`, so this drops the velocity the previous step left
+/// on the body; the joints still solve, which lets the hull move over a foot that no longer creeps
+/// with it. That is how a stance leg gets traction instead of sliding.
+pub(crate) fn hold_body(part: usize) -> bool {
+    if !mem::readable(part + BODY_B2, 8) {
+        return false;
+    }
+
+    // SAFETY: the field was just proved readable.
+    let b2 = unsafe { mem::read::<usize>(part + BODY_B2) };
+    if b2 == 0 || !mem::readable(b2 + B2_LINEAR_VELOCITY, 12) {
+        return false;
+    }
+
+    // SAFETY: the velocity fields were just proved readable, and the body is live.
+    unsafe {
+        mem::write_f32(b2 + B2_LINEAR_VELOCITY, 0.0);
+        mem::write_f32(b2 + B2_LINEAR_VELOCITY + 4, 0.0);
+        mem::write_f32(b2 + B2_ANGULAR_VELOCITY, 0.0);
+    }
+    true
+}
+
 /// The foot point: the part's world centre plus half its oriented height (y grows downwards, so
 /// this is its lowest point).
 pub(crate) fn foot_point(part: usize) -> Option<Vec2> {
@@ -1357,6 +1385,17 @@ mod tests {
         assert_eq!(JOINT_CW, 0x110);
         assert_eq!(JOINT_SIZE, 0x118);
         assert_eq!(BODY_JOINTS + 8, 0x238);
+    }
+
+    #[test]
+    fn the_b2_velocity_fields_are_the_documented_offsets() {
+        // `hf_notes/docs/findings/physics/box2d-struct-layouts.md`: linear velocity at +0x40,
+        // angular velocity at +0x48, both `[V]`; the angle above them at +0x38.
+        assert_eq!(B2_LINEAR_VELOCITY, 0x40);
+        assert_eq!(B2_ANGULAR_VELOCITY, 0x48);
+        assert_eq!(B2_ANGULAR_VELOCITY - B2_LINEAR_VELOCITY, 8);
+        assert!(B2_BODY_ANGLE < B2_LINEAR_VELOCITY);
+        assert_eq!(BODY_B2, 0x178, "Body + 0x178 is the b2 body");
     }
 
     #[test]

@@ -43,6 +43,8 @@
 //!     "servo_gain": 4.0,
 //!     "servo_speed": 1.0,
 //!     "strut_hz": 1.0,
+//!     "stance_grip": true,
+//!     "stance_grip_gap": 2.0,
 //!     "log_interval": 0.5
 //!   },
 //!   "legs": {
@@ -75,7 +77,9 @@
 //!   fraction (above `0.5` the legs overlap), `lift` the swing clearance, `torque_scale` the motor
 //!   torque as a multiple of the leg's own `m_mdl_leg_force`, `servo_gain`/`servo_speed` the servo
 //!   (speed per radian of error, and its cap in rad/s), `strut_hz` the strut spring frequency while
-//!   walking and `log_interval` the delay between log lines.
+//!   walking, `stance_grip` freezes a planted foot's b2 velocity so the hull moves over it instead of
+//!   sliding with it (`stance_grip_gap` is how far a foot may be from its plant and still count as
+//!   planted) and `log_interval` the delay between log lines.
 //!
 //! * `verbose_logging` prints one line per walker and period with its ceiling, capacity and speed.
 //! * `start_sound` is the sample a walker fleet plays when it is ordered to move; vanilla's own
@@ -273,6 +277,13 @@ pub(crate) struct Gait {
     pub(crate) servo_speed: f32,
     /// Strut spring frequency while the trot runs, in Hz (`0` leaves the deployed value).
     pub(crate) strut_hz: f32,
+    /// Zero a planted foot's b2 velocity every frame, so a stance foot grips instead of sliding.
+    ///
+    /// A stance servo alone lets the hull drift over its feet; freezing the foot makes the hull
+    /// rotate over it, which is where a step's traction comes from.
+    pub(crate) stance_grip: bool,
+    /// How far a foot may be from its plant and still be gripped, in game units.
+    pub(crate) stance_grip_gap: f32,
     /// Delay between two log lines, in game seconds.
     pub(crate) log_interval: f32,
     /// Leg designation: thigh part name -> diagonal group.
@@ -298,6 +309,8 @@ impl Default for Gait {
             servo_damping: 0.5,
             servo_speed: 1.0,
             strut_hz: 1.0,
+            stance_grip: true,
+            stance_grip_gap: 2.0,
             log_interval: 0.5,
             legs: HashMap::new(),
         }
@@ -550,6 +563,12 @@ impl Config {
                 errors.push(format!(
                     "gait.strut_hz: {} is not usable",
                     self.gait.strut_hz
+                ));
+            }
+            if !self.gait.stance_grip_gap.is_finite() || self.gait.stance_grip_gap < 0.0 {
+                errors.push(format!(
+                    "gait.stance_grip_gap: {} is not usable",
+                    self.gait.stance_grip_gap
                 ));
             }
             if self.gait.left_key.trim().is_empty() || self.gait.right_key.trim().is_empty() {
