@@ -52,10 +52,10 @@ struct Leg {
 }
 
 /// The walker's current trot.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 struct Walk {
     creature: usize,
-    legs: [Leg; 2],
+    legs: Vec<Leg>,
     /// Cycle position in `[0, 1)`.
     clock: f32,
     /// `+1` walks toward +x, `-1` toward -x.
@@ -133,9 +133,9 @@ pub(crate) fn tick(config: &'static config::Config, dt: f32) {
         }
     }
 
-    let mut report = [Report::default(); 2];
-    for (index, leg) in walk.legs.iter_mut().enumerate() {
-        report[index] = drive(walk.clock, walk.direction, leg, settings);
+    let mut report: Vec<Report> = Vec::with_capacity(walk.legs.len());
+    for leg in walk.legs.iter_mut() {
+        report.push(drive(walk.clock, walk.direction, leg, settings));
     }
 
     if walk.elapsed >= walk.last_log + settings.log_interval {
@@ -164,7 +164,7 @@ pub(crate) fn tick(config: &'static config::Config, dt: f32) {
 
 /// Stops every motor of the trot.
 fn stand_down(walk: &Walk) {
-    for leg in walk.legs {
+    for leg in &walk.legs {
         gait::set_motor(leg.assembly.hip, 0.0, 0.0);
         gait::set_motor(leg.assembly.knee, 0.0, 0.0);
     }
@@ -200,6 +200,18 @@ fn clamp_reach(origin: Vec2, want: Vec2, max: f32) -> Vec2 {
     Vec2 {
         x: origin.x + delta.x / length * max,
         y: origin.y + delta.y / length * max,
+    }
+}
+
+/// The phase offset of one leg: `group` is its hip position and `leg` its near/far copy.
+///
+/// Parity makes the diagonal pairs walk together: (near, front) with (far, rear), and their twins
+/// half a cycle later.
+fn diagonal_offset(group: usize, leg: usize) -> f32 {
+    if (group + leg) % 2 == 0 {
+        0.0
+    } else {
+        REAR_OFFSET
     }
 }
 
@@ -324,8 +336,8 @@ fn drive(clock: f32, direction: f32, leg: &mut Leg, settings: &config::Gait) -> 
 
 /// Builds the two legs (nothing is measured yet).
 fn arm(creature: usize) -> Option<Walk> {
-    let assemblies = pick_legs(creature);
-    if assemblies.len() < 2 {
+    let picked = pick_legs(creature);
+    if picked.len() < 2 {
         complaint("the trot needs two legs at different x; this walker has fewer");
         return None;
     }
@@ -340,15 +352,18 @@ fn arm(creature: usize) -> Option<Walk> {
         start: Vec2 { x: 0.0, y: 0.0 },
         target: Vec2 { x: 0.0, y: 0.0 },
     };
-    let legs = [assemblies[0], assemblies[1]].map(|assembly| Leg {
-        assembly,
-        ik: empty,
-        plant: Vec2 { x: 0.0, y: 0.0 },
-        from: Vec2 { x: 0.0, y: 0.0 },
-        to: Vec2 { x: 0.0, y: 0.0 },
-        offset: 0.0,
-        stance: true,
-    });
+    let legs = picked
+        .into_iter()
+        .map(|(assembly, offset)| Leg {
+            assembly,
+            ik: empty,
+            plant: Vec2 { x: 0.0, y: 0.0 },
+            from: Vec2 { x: 0.0, y: 0.0 },
+            to: Vec2 { x: 0.0, y: 0.0 },
+            offset,
+            stance: true,
+        })
+        .collect();
 
     Some(Walk {
         creature,
@@ -383,16 +398,15 @@ fn take_models(walk: &mut Walk) -> bool {
             complaint("the trot could not measure a leg (pins or angles unreadable)");
             return false;
         };
-        leg.offset = if index == 0 { 0.0 } else { REAR_OFFSET };
         leg.ik = ik;
         leg.plant = ik.start;
         leg.from = ik.start;
         leg.to = ik.start;
         leg.stance = true;
-        seen.push((index, leg.assembly, ik));
+        seen.push((index, leg.assembly, leg.offset, ik));
     }
 
-    for (index, assembly, ik) in seen {
+    for (index, assembly, offset, ik) in seen {
         // The numbers that decide whether the leg can carry the hull at all: the ground under the
         // hip, the leg's own reach, and the gap between them.
         let (hip_height, shortfall) = match gait::hip_point(assembly) {
@@ -404,8 +418,8 @@ fn take_models(walk: &mut Walk) -> bool {
             None => (f32::NAN, f32::NAN),
         };
         log::info!(
-            "hf_walkers: trot leg {index} planted at ({:.1}, {:.1}), thigh {:.1} + calf {:.1} units; \
-             hip {hip_height:.1} above the ground, reach {:.1} -> {:.1}",
+            "hf_walkers: trot leg {index} (phase {offset:.2}) planted at ({:.1}, {:.1}), thigh \
+             {:.1} + calf {:.1} units; hip {hip_height:.1} above the ground, reach {:.1} -> {:.1}",
             ik.start.x,
             ik.start.y,
             ik.l1,
@@ -422,34 +436,46 @@ fn take_models(walk: &mut Walk) -> bool {
     true
 }
 
-/// The two legs furthest apart along x, one per distinct hip position.
-fn pick_legs(creature: usize) -> Vec<Assembly> {
-    let mut all = gait::assemblies(creature);
-    // The cloned pair sits on the same hip; only one of those is a walking leg for this stage.
-    all.retain(|assembly| gait::hip_point(*assembly).is_some());
-    all.sort_by(|a, b| {
-        let ax = gait::hip_point(*a).map_or(0.0, |point| point.x);
-        let bx = gait::hip_point(*b).map_or(0.0, |point| point.x);
-        ax.total_cmp(&bx)
-    });
+/// The legs to walk, each with its phase offset, as `(assembly, offset)`.
+///
+/// The two legs at the same hip position are the near and far copy of one visible leg; with two hip
+/// positions that is the four-leg rig. The diagonal pair walks together: the near copy of the first
+/// hip and the far copy of the second share phase 0, their twins share 0.5. A two-leg walker simply
+/// gets one leg per hip, half a cycle apart.
+fn pick_legs(creature: usize) -> Vec<(Assembly, f32)> {
+    let mut all: Vec<(f32, usize, Assembly)> = gait::assemblies(creature)
+        .into_iter()
+        .filter_map(|assembly| gait::hip_point(assembly).map(|hip| (hip.x, 0, assembly)))
+        .collect();
+    all.sort_by(|a, b| a.0.total_cmp(&b.0));
 
-    let mut picked: Vec<Assembly> = Vec::new();
-    for assembly in all {
+    // Group by hip x (the cloned pair differs by fractions of a unit).
+    let mut groups: Vec<Vec<Assembly>> = Vec::new();
+    for (_, _, assembly) in all {
         let x = gait::hip_point(assembly).map_or(0.0, |point| point.x);
-        if picked
-            .iter()
-            .any(|other| (gait::hip_point(*other).map_or(0.0, |p| p.x) - x).abs() < 1.0)
-        {
-            continue;
+        match groups.last_mut() {
+            Some(group)
+                if (gait::hip_point(group[0]).map_or(0.0, |point| point.x) - x).abs() < 2.0 =>
+            {
+                group.push(assembly);
+            }
+            _ => groups.push(vec![assembly]),
         }
-        picked.push(assembly);
     }
 
-    if picked.len() >= 2 {
-        vec![picked[0], picked[picked.len() - 1]]
-    } else {
-        picked
+    // Two hip positions at most: the ones furthest apart.
+    if groups.len() > 2 {
+        groups = vec![groups.remove(0), groups.pop().unwrap_or_default()];
     }
+
+    let mut picked = Vec::new();
+    for (group_index, group) in groups.iter().enumerate() {
+        for (leg_index, assembly) in group.iter().take(2).enumerate() {
+            picked.push((*assembly, diagonal_offset(group_index, leg_index)));
+        }
+    }
+
+    picked
 }
 
 /// `Some(+1)` while the right key is held, `Some(-1)` for the left, `None` when neither (or both).
@@ -494,7 +520,7 @@ fn key_down(vk: i32) -> bool {
 }
 
 /// One line per interval: both legs, the hull and the ground under it.
-fn log_frame(walk: &Walk, report: &[Report; 2], held: Option<f32>) {
+fn log_frame(walk: &Walk, report: &[Report], held: Option<f32>) {
     let hull = crate::battle::creature_world_point(walk.creature);
     let (hull_x, hull_y) = hull.map_or((f32::NAN, f32::NAN), |point| (point.x, point.y));
     let ground = crate::gait::ground_under(hull_x);
@@ -635,4 +661,18 @@ fn a_plant_is_kept_inside_the_legs_reach() {
 
     let near = Vec2 { x: 1.0, y: 2.0 };
     assert_eq!(clamp_reach(hip, near, 20.0), near);
+}
+
+#[test]
+fn the_diagonal_pairs_walk_together() {
+    // Two hip positions, each with a near and a far copy: (near, front) and (far, rear) share
+    // phase 0, their twins share 0.5.
+    assert_eq!(diagonal_offset(0, 0), 0.0);
+    assert_eq!(diagonal_offset(1, 1), 0.0);
+    assert_eq!(diagonal_offset(0, 1), REAR_OFFSET);
+    assert_eq!(diagonal_offset(1, 0), REAR_OFFSET);
+
+    // A two-leg walker (one leg per hip) is also half a cycle apart.
+    assert_eq!(diagonal_offset(0, 0), 0.0);
+    assert_eq!(diagonal_offset(1, 0), REAR_OFFSET);
 }

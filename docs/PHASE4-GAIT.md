@@ -367,9 +367,10 @@ The test is now a **rate**: slower than 10 % of the commanded motor speed for 0.
 
 The first build that moves the hull. Two legs, half a cycle apart, and **A/D** for the direction.
 
-* **Which legs:** the two assemblies furthest apart along x, one per distinct hip position (the
-  cloned pair shares a hip, so only one of those is used). Each leg is measured exactly like the IK
-  probe's model.
+* **Which legs:** up to **two per hip position** (the near and far copy), so a four-leg rig walks as a
+  diagonal trot: (near of one hip + far of the other) share phase 0, their twins share 0.5
+  (`diagonal_offset`, parity of hip index + copy index). A two-leg walker gets one leg per hip, half a
+  cycle apart. The clones are recognised by sharing a hip position within 2 units, no tagging needed.
 * **The cycle:** `period` seconds per full cycle; a leg is planted for `duty` of it (0.55 by default,
   so the legs overlap and the hull is never on one foot) and swings for the rest.
 * **Stance:** the foot point is pinned to a world point — the servo holds it there and the hull rides
@@ -377,6 +378,15 @@ The first build that moves the hull. Two legs, half a cycle apart, and **A/D** f
 * **Swing:** the foot arcs from the old plant to the new one, `lift` units high. The new plant is
   `hip.x + direction * stride/2` and on the **terrain height** under that x, so the body advances one
   stride per cycle at the cadence the period sets (`speed = stride / period`).
+
+### The joints are already solved, not ordered
+
+The gait never tells a joint what angle to take. Every frame it gives the leg a **foot point in world
+space** and solves the two-link IK (law of cosines + the branch nearest the current pose); the two
+revolute motors are then driven by the angle error. The only "predetermined" part is the *foot target
+trajectory* — the arc and the stride — which is the standard way to steer a procedural IK walker.
+Nothing animates the joints along a recorded path, and the hull is never moved except by the feet
+pushing the ground.
 * **Input:** `left_key`/`right_key` (A/D) set the direction and keep the cycle running. Releasing
   them finishes the cycle and stands, because the cycle boundary (clock 0) is the one moment both
   legs are planted.
