@@ -158,9 +158,13 @@ impl Outcome {
 
 /// How long after a spawn the start angle is taken, so the joints have settled onto their limits.
 const SETTLE_SECONDS: f32 = 0.5;
-/// A joint that moves less than this in `STALL_SECONDS` counts as stalled (against a limit or a
-/// blocked leg), which ends a stroke instead of waiting for its guard.
-const STALL_RADIANS: f32 = 0.002;
+/// A stroke counts as stalled when the joint moves slower than this fraction of the commanded
+/// motor speed for [`STALL_SECONDS`].
+///
+/// It is a fraction, not an absolute rate, because the probe's stroke speed is whatever
+/// `lift_degrees / seconds` makes it: a slow stroke moves a tiny angle per frame, and an absolute
+/// threshold would call it stuck.
+const STALL_SPEED_FRACTION: f32 = 0.1;
 const STALL_SECONDS: f32 = 0.4;
 /// How close to the target (and to the start) a stroke counts as arrived, in radians.
 ///
@@ -363,13 +367,16 @@ fn advance(probe: &mut Probe, settings: &config::LiftProbe, dt: f32) {
 
     let angle = joint_angle(assembly.hip);
     // A leg that stops moving is at a limit or blocked: end the stroke instead of waiting for the
-    // guard, which is what a leg that starts outside its limit range needs when it comes back down.
-    if (angle - probe.last_angle).abs() < STALL_RADIANS {
+    // guard. The comparison is a rate against the commanded speed, so a deliberately slow stroke is
+    // not mistaken for a stall.
+    let moved = (angle - probe.last_angle).abs();
+    probe.last_angle = angle;
+    let rate = if dt > 0.0 { moved / dt } else { f32::INFINITY };
+    if probe.phase != Phase::Settle && rate < probe.speed * STALL_SPEED_FRACTION {
         probe.stalled += dt;
     } else {
         probe.stalled = 0.0;
     }
-    probe.last_angle = angle;
 
     probe.phase_elapsed += dt;
     probe.elapsed += dt;
@@ -891,8 +898,8 @@ mod tests {
         // arrived.
         let degrees = REACH_RADIANS.to_degrees();
         assert!((0.5..=1.5).contains(&degrees), "{degrees} deg");
-        // The stall test has to be finer than the reach tolerance, or it would fire on arrival.
-        assert!(STALL_RADIANS < REACH_RADIANS);
+        // The stall test compares a rate against the commanded speed, so it cannot fire on arrival.
+        assert!((0.0..1.0).contains(&STALL_SPEED_FRACTION));
         assert!(STALL_SECONDS > 0.0);
     }
 
