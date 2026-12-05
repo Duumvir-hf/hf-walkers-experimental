@@ -250,22 +250,28 @@ probe does not even install its hook.
 * **Leg picking:** a leg part is a thigh when its revolute's B side is the part and its A side is
   *not* a leg; the knee is the revolute whose A side is that thigh. So a two- or three-part chain
   works without any tagging, which is the same rule the designation UI will use.
-* **Drive:** `Joint_SetMotor(hip, direction * motor_speed, m_mdl_leg_force * torque_scale)` toward
-  the **retract** limit (the direction the gear state machine retracts with, `m_cw`-dependent), which
-  is the direction that lifts the foot.
+* **Drive:** one up-hold-down cycle per battle: the hip is driven from where it started to
+  `lift_degrees` in `seconds`, held for `hold_seconds`, then driven back to the start, with
+  `Joint_SetMotor(hip, ±speed, m_mdl_leg_force * torque_scale)` and `speed = lift / seconds`.
+  The direction is the **retract** one (the direction the gear state machine folds the leg with,
+  `m_cw`-dependent), which is the direction that lifts the foot.
   No limit is rewritten: the deployed pose sits on the deployed limit and the retract limit is
   1.57 rad away.
 * **Struts:** `Link_UpdateDistance` (`Joint_UpdateLength`) on the hip and knee struts every frame, so
-  the 10 Hz springs follow the current anchor distance instead of holding the deployed pose.
-* **Log:** `hf_walkers: lift probe <t> s: hip <rad> (<deg>, moved <deg>), knee <rad> (<deg>),
-  foot <y>, ground <y>, clearance <y>, hull <y>, strut <len>, motor <speed>` every `log_interval`,
-  plus one setup line and one summary (`travelled <deg> of <target>`, max clearance, hull delta).
+  the springs follow the current anchor distance instead of holding the deployed pose; the hip
+  strut's frequency is lowered to `strut_hz` (vanilla's in-motion `1 Hz`) while the probe runs and
+  restored when it stops.
+* **Log:** one setup line, then
+  `lift probe <t> s <phase>: hip <rad> (<deg>, moved <deg> of <target>), knee <rad> (<deg>),
+  foot <y>, ground <y>, clearance <y>, hull <y>, strut <len> at <Hz>, motor <speed>` every
+  `log_interval`, then a summary (travelled/target, max clearance, hull delta, strut frequency).
   Clearance is `ground - foot` with y growing downwards.
 * **Gates:** the player's own walker (`+0xbd4 == 0`), gear deployed (`+0xb48 == 3`), the newest
   creature this hook settled; a new battle or a gear toggle ends the run without touching a stale
   joint.
 * **Config:** `enabled`, `leg` (zero-based assembly index), `lift_degrees` (negative lowers),
-  `motor_speed` (rad/s), `torque_scale` (x `m_mdl_leg_force`), `seconds`, `log_interval`.
+  `seconds` (one stroke, both ways), `hold_seconds`, `torque_scale` (x `m_mdl_leg_force`),
+  `strut_hz`, `log_interval`.
 
 What the play check has to answer:
 
@@ -293,6 +299,14 @@ direction +1` — then:
   Vanilla softens a moving leg's strut to **1 Hz**; the probe now writes `strut_hz` (default `1.0`,
   `0` = leave vanilla) on the hip strut and restores the deployed frequency when it stops.
   That is the next thing to check.
+
+**Second build (same day): one stroke is now `seconds` long, and the leg comes back down.**
+The run is up (`seconds`, motor speed derived as `lift_degrees/seconds`) → hold (`hold_seconds`,
+motor off) → down (same time, opposite speed) → summary.
+`motor_speed` is gone from the config; the test install now runs `25 deg in 5 s, hold 1 s`.
+That makes the leg's job visible: the thigh swings up around the hip over five seconds, the calf
+hangs from it, then the same motion returns it to exactly where it started.
+Nothing else on the ship moves by design.
 
 ## Damage and failure
 

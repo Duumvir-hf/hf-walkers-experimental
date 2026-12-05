@@ -104,6 +104,28 @@ struct Sample {
     clearance: f32,
     hull: f32,
     hip_length: f32,
+    strut_hz: f32,
+}
+
+/// Where a run is in its up-hold-down cycle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Phase {
+    /// The hip is being driven toward the lifted angle.
+    Lift,
+    /// The motor is off and the leg is held at the top.
+    Hold,
+    /// The hip is driven back to where it started.
+    Lower,
+}
+
+impl Phase {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Lift => "lifting",
+            Self::Hold => "holding",
+            Self::Lower => "lowering",
+        }
+    }
 }
 
 /// The live probe: one leg, one run, one log line per interval.
@@ -115,6 +137,10 @@ struct Probe {
     travelled: f32,
     direction: f32,
     target: f32,
+    /// Motor speed that makes the stroke take `seconds`.
+    speed: f32,
+    phase: Phase,
+    phase_elapsed: f32,
     elapsed: f32,
     last_log: f32,
     max_clearance: f32,
@@ -233,20 +259,22 @@ fn arm(config: &'static config::Config) -> Option<Probe> {
     let strut_hz = strut_frequency(assembly.hip_strut);
     let torque = leg_torque(assembly.thigh);
     let count = assemblies.len();
+    let target = config.lift_probe.lift_degrees.abs().to_radians();
+    let speed = target / config.lift_probe.seconds;
 
     log::info!(
         "hf_walkers: lift probe on leg {wanted} of {count}, {oid} [{:#x}]: hip {:#x}, start \
          {angle:.3} rad ({start_deg:.1} deg), limits [{lower:.3}, {upper:.3}], cw {cw:.0}, \
-         direction {direction:+.0}, {lift:.1} deg over {seconds:.1} s, torque {torque:.0} x \
-         {scale:.1}, speed {speed:.1} rad/s, hip strut {strut:.1} (max {strut_max:.1}) at \
-         {strut_hz:.2} Hz (probe {probe_hz:.2} Hz), hull y {hull:.1}",
+         direction {direction:+.0}, {lift:.1} deg up in {seconds:.1} s ({speed:.3} rad/s), hold \
+         {hold:.1} s, then back down, torque {torque:.0} x {scale:.1}, hip strut {strut:.1} (max \
+         {strut_max:.1}) at {strut_hz:.2} Hz (probe {probe_hz:.2} Hz), hull y {hull:.1}",
         assembly.thigh,
         assembly.hip,
         start_deg = angle.to_degrees(),
         lift = config.lift_probe.lift_degrees,
         seconds = config.lift_probe.seconds,
+        hold = config.lift_probe.hold_seconds,
         scale = config.lift_probe.torque_scale,
-        speed = config.lift_probe.motor_speed,
         probe_hz = config.lift_probe.strut_hz,
     );
 
@@ -256,7 +284,10 @@ fn arm(config: &'static config::Config) -> Option<Probe> {
         start_angle: angle,
         travelled: 0.0,
         direction,
-        target: config.lift_probe.lift_degrees.abs().to_radians(),
+        target,
+        speed,
+        phase: Phase::Lift,
+        phase_elapsed: 0.0,
         elapsed: 0.0,
         last_log: 0.0,
         max_clearance: f32::NEG_INFINITY,
@@ -266,7 +297,7 @@ fn arm(config: &'static config::Config) -> Option<Probe> {
     })
 }
 
-/// Advances the probe by one physics frame: strut servo, motor, sample, log.
+/// Advances the probe by one physics frame: strut servo, phase, motor, sample, log.
 fn advance(probe: &mut Probe, settings: &config::LiftProbe, dt: f32) {
     let assembly = probe.assembly;
 
@@ -283,33 +314,58 @@ fn advance(probe: &mut Probe, settings: &config::LiftProbe, dt: f32) {
     // Travel is measured from where the leg started, in the lifted direction.
     probe.travelled = (angle - probe.start_angle) * probe.direction;
 
-    let running = probe.elapsed < settings.seconds;
-    if running && probe.travelled < probe.target && dt > 0.0 {
-        set_motor(
-            assembly.hip,
-            probe.direction * settings.motor_speed,
-            leg_torque(assembly.thigh) * settings.torque_scale,
-        );
-    } else {
-        set_motor(assembly.hip, 0.0, 0.0);
+    probe.phase_elapsed += dt;
+    let torque = leg_torque(assembly.thigh) * settings.torque_scale;
+    let mut reached = true;
+
+    match probe.phase {
+        Phase::Lift => {
+            if probe.travelled >= probe.target {
+                probe.phase = Phase::Hold;
+                probe.phase_elapsed = 0.0;
+                set_motor(assembly.hip, 0.0, 0.0);
+            } else if probe.phase_elapsed >= settings.seconds {
+                reached = false;
+                finish(probe, &sample(probe), reached);
+                return;
+            } else {
+                set_motor(assembly.hip, probe.direction * probe.speed, torque);
+            }
+        }
+        Phase::Hold => {
+            set_motor(assembly.hip, 0.0, 0.0);
+            if probe.phase_elapsed >= settings.hold_seconds {
+                probe.phase = Phase::Lower;
+                probe.phase_elapsed = 0.0;
+            }
+        }
+        Phase::Lower => {
+            if probe.travelled <= 0.01 {
+                probe.travelled = 0.0;
+                finish(probe, &sample(probe), reached);
+                return;
+            }
+            if probe.phase_elapsed >= settings.seconds {
+                reached = false;
+                finish(probe, &sample(probe), reached);
+                return;
+            }
+            set_motor(assembly.hip, -probe.direction * probe.speed, torque);
+        }
     }
 
     probe.elapsed += dt;
     let sample = sample(probe);
     probe.max_clearance = probe.max_clearance.max(sample.clearance);
 
-    if probe.elapsed >= probe.last_log + settings.log_interval || !running {
-        log_sample(probe, &sample, settings);
+    if probe.elapsed >= probe.last_log + settings.log_interval {
+        log_sample(probe, &sample);
         probe.last_log = probe.elapsed;
-    }
-
-    if !running || probe.travelled >= probe.target {
-        finish(probe, &sample);
     }
 }
 
-/// The probe's final state: motor off and one summary line.
-fn finish(probe: &mut Probe, sample: &Sample) {
+/// The probe's final state: motor off, strut restored and one summary line.
+fn finish(probe: &mut Probe, sample: &Sample, reached: bool) {
     set_motor(probe.assembly.hip, 0.0, 0.0);
     // Give the strut back the stiffness the vanilla deployed pose had.
     if probe.strut_hz > 0.0 {
@@ -318,10 +374,15 @@ fn finish(probe: &mut Probe, sample: &Sample) {
     probe.finished = true;
 
     log::info!(
-        "hf_walkers: lift probe done after {elapsed:.2} s: hip {hip:.3} rad ({degrees:.1} deg), \
-         travelled {travelled:.1} of {target:.1} deg, max foot clearance {clearance:.2}, \
-         hull {hull_start:.1} -> {hull_end:.1}, hip strut {strut:.2}",
+        "hf_walkers: lift probe done after {elapsed:.2} s ({outcome}): hip {hip:.3} rad \
+         ({degrees:.1} deg), travelled {travelled:.1} of {target:.1} deg, max foot clearance \
+         {clearance:.2}, hull {hull_start:.1} -> {hull_end:.1}, hip strut {strut:.2} at {strut_hz:.2} Hz",
         elapsed = probe.elapsed,
+        outcome = if reached {
+            "up and back down"
+        } else {
+            "stopped before the target"
+        },
         hip = sample.hip,
         degrees = sample.hip.to_degrees(),
         travelled = probe.travelled.to_degrees(),
@@ -330,6 +391,7 @@ fn finish(probe: &mut Probe, sample: &Sample) {
         hull_start = probe.hull_start,
         hull_end = sample.hull,
         strut = sample.hip_length,
+        strut_hz = sample.strut_hz,
     );
 }
 
@@ -361,19 +423,29 @@ fn sample(probe: &Probe) -> Sample {
         clearance: ground - foot_y,
         hull: hull.map_or(f32::NAN, |point| point.y),
         hip_length: mem_or_zero(assembly.hip_strut + JOINT_LENGTH),
+        strut_hz: strut_frequency(assembly.hip_strut),
     }
 }
 
 /// One diagnostic line while the probe runs.
-fn log_sample(probe: &Probe, sample: &Sample, settings: &config::LiftProbe) {
+fn log_sample(probe: &Probe, sample: &Sample) {
+    let motor = match probe.phase {
+        Phase::Lift => probe.direction * probe.speed,
+        Phase::Lower => -probe.direction * probe.speed,
+        Phase::Hold => 0.0,
+    };
+
     log::info!(
-        "hf_walkers: lift probe {elapsed:.2} s: hip {hip:.3} rad ({hip_deg:.1} deg, moved \
-         {moved:.1}), knee {knee:.3} rad ({knee_deg:.1} deg), foot {foot:.1}, ground {ground:.1}, \
-         clearance {clearance:.1}, hull {hull:.1}, strut {strut:.1}, motor {motor:.2}",
+        "hf_walkers: lift probe {elapsed:.2} s {phase}: hip {hip:.3} rad ({hip_deg:.1} deg, moved \
+         {moved:.1} of {target:.1}), knee {knee:.3} rad ({knee_deg:.1} deg), foot {foot:.1}, ground \
+         {ground:.1}, clearance {clearance:.1}, hull {hull:.1}, strut {strut:.1} at {strut_hz:.2} Hz, \
+         motor {motor:.3}",
         elapsed = probe.elapsed,
+        phase = probe.phase.name(),
         hip = sample.hip,
         hip_deg = sample.hip.to_degrees(),
         moved = probe.travelled.to_degrees(),
+        target = probe.target.to_degrees(),
         knee = sample.knee,
         knee_deg = sample.knee.to_degrees(),
         foot = sample.foot,
@@ -381,7 +453,8 @@ fn log_sample(probe: &Probe, sample: &Sample, settings: &config::LiftProbe) {
         clearance = sample.clearance,
         hull = sample.hull,
         strut = sample.hip_length,
-        motor = probe.direction * settings.motor_speed,
+        strut_hz = sample.strut_hz,
+        motor = motor,
     );
 }
 
