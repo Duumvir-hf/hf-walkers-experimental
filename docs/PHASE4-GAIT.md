@@ -269,9 +269,36 @@ probe does not even install its hook.
 * **Gates:** the player's own walker (`+0xbd4 == 0`), gear deployed (`+0xb48 == 3`), the newest
   creature this hook settled; a new battle or a gear toggle ends the run without touching a stale
   joint.
-* **Config:** `enabled`, `leg` (zero-based assembly index), `lift_degrees` (negative lowers),
-  `seconds` (one stroke, both ways), `hold_seconds`, `torque_scale` (x `m_mdl_leg_force`),
-  `strut_hz`, `log_interval`.
+* **Config:** `enabled`, `leg` (zero-based assembly index), `mode` (`hip` or `ik`),
+  `lift_degrees` (hip mode, negative lowers), `foot_lift` (ik mode, game units), `seconds`
+  (one stroke, both ways), `hold_seconds`, `torque_scale` (x `m_mdl_leg_force`), `strut_hz`,
+  `log_interval`.
+
+### IK mode (`mode: "ik"`)
+
+Both joints are driven so the calf's **foot point** follows a straight lift and comes back to the
+same world point; the hull is never touched.
+
+* **The model** is measured from the live pose after the settle:
+  * the hip pin = `Body::get_world_pos(thigh, hip.shiftB)` (vtable `+0xe8`, the function that
+    accumulates the master chain; `+0xf8` is the *world→local* direction, do not use it),
+  * the knee pin = `get_world_pos(thigh, knee.shiftA)`, so `l1` and `theta0` are exact and follow
+    the hull,
+  * the foot = the calf's lowest world point at that moment, kept as `l2` + `phi0` in the calf's
+    frame,
+  * the body angles are `b2Body::sweep.a` (`b2Body + 0x38`), the same value
+    `b2RevoluteJoint_GetJointAngle` reads.
+* **The solver** is the law of cosines: the target is clamped just inside `[|l1-l2|, l1+l2]`, the
+  knee gets the `line ± acos(...)` branch **nearest the current thigh angle** (so it never flips
+  sides mid-stroke), and the calf angle aims the foot offset at the target.
+* **The drive** is a P servo per revolute: `speed = clamp(8 * error, ±3)`, motor off inside 0.01
+  rad. The joint error is the world-angle delta; the knee's is `Δcalf - Δthigh` (the parent's angle
+  and the joint reference cancel).
+* **The phases** are the stopwatch's: settle (model re-taken), lift over `seconds`, hold, lower over
+  `seconds`. The target is a straight lerp of the foot point, so the foot path is a vertical line
+  until the trot adds a forward component.
+* **The log** prints the controlled foot point, the target, the error, both joint angles, the
+  clearance, the hull and the strut — so a wrong model shows up as a growing `err` immediately.
 
 What the play check has to answer:
 
