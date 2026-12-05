@@ -301,12 +301,33 @@ fn take_models(walk: &mut Walk) -> bool {
         leg.from = ik.start;
         leg.to = ik.start;
         leg.stance = true;
-        seen.push((index, ik.start.x, ik.start.y, ik.l1, ik.l2));
+        seen.push((index, leg.assembly, ik));
     }
 
-    for (index, x, y, l1, l2) in seen {
+    for (index, assembly, ik) in seen {
+        // The numbers that decide whether the leg can carry the hull at all: the ground under the
+        // hip, the leg's own reach, and the gap between them.
+        let (hip_height, shortfall) = match gait::hip_point(assembly) {
+            Some(hip) => {
+                let ground = gait::ground_under(hip.x);
+                let height = ground - hip.y;
+                (height, height - (ik.l1 + ik.l2))
+            }
+            None => (f32::NAN, f32::NAN),
+        };
         log::info!(
-            "hf_walkers: trot leg {index} planted at ({x:.1}, {y:.1}), thigh {l1:.1} + calf {l2:.1} units"
+            "hf_walkers: trot leg {index} planted at ({:.1}, {:.1}), thigh {:.1} + calf {:.1} units; \
+             hip {hip_height:.1} above the ground, reach {:.1} -> {:.1}",
+            ik.start.x,
+            ik.start.y,
+            ik.l1,
+            ik.l2,
+            ik.l1 + ik.l2,
+            if shortfall > 0.0 {
+                format!("short by {shortfall:.1}")
+            } else {
+                format!("{:.1} to spare", -shortfall)
+            },
         );
     }
 
