@@ -328,6 +328,14 @@ The first log's "hull rose 5.5" is probably the **spawn settle**, not the strut:
 the hull sinking 5.7 units in the first 1.5 s and then staying perfectly still for the rest of the
 cycle. With the settle phase in front of the lift, the next run measures a stationary hull.
 
+**Fourth build (`9603bbb`): a slow stroke was misread as a stall.** On the strut design
+(`walkersmall2onstruts`, joints identical to the old one — revolute + strut per articulation, no
+weld) the run ended after 0.92 s with `moved 0.0` and `travelled 2.0 of 25.0`.
+The leg was moving at exactly the commanded `0.087 rad/s` — about 0.0015 rad per frame at 60 fps —
+which the stall test's absolute `0.002 rad per frame` threshold read as "stuck" after 0.4 s.
+The test is now a **rate**: slower than 10 % of the commanded motor speed for 0.4 s
+(`STALL_SPEED_FRACTION`), which a deliberately slow stroke can never trip.
+
 ## Damage and failure
 
 Legs are ordinary damageable parts.
