@@ -363,6 +363,39 @@ which the stall test's absolute `0.002 rad per frame` threshold read as "stuck" 
 The test is now a **rate**: slower than 10 % of the commanded motor speed for 0.4 s
 (`STALL_SPEED_FRACTION`), which a deliberately slow stroke can never trip.
 
+## The trot (built 2026-12-05, `src/walk.rs`)
+
+The first build that moves the hull. Two legs, half a cycle apart, and **A/D** for the direction.
+
+* **Which legs:** the two assemblies furthest apart along x, one per distinct hip position (the
+  cloned pair shares a hip, so only one of those is used). Each leg is measured exactly like the IK
+  probe's model.
+* **The cycle:** `period` seconds per full cycle; a leg is planted for `duty` of it (0.55 by default,
+  so the legs overlap and the hull is never on one foot) and swings for the rest.
+* **Stance:** the foot point is pinned to a world point — the servo holds it there and the hull rides
+  over it. This is what pushes the hull: no position, velocity or impulse is ever written.
+* **Swing:** the foot arcs from the old plant to the new one, `lift` units high. The new plant is
+  `hip.x + direction * stride/2` and on the **terrain height** under that x, so the body advances one
+  stride per cycle at the cadence the period sets (`speed = stride / period`).
+* **Input:** `left_key`/`right_key` (A/D) set the direction and keep the cycle running. Releasing
+  them finishes the cycle and stands, because the cycle boundary (clock 0) is the one moment both
+  legs are planted.
+* **Gates:** player ship only, gear deployed, the newest walked creature; `gait.enabled` also
+  disables the lift probe (the two would fight).
+* **Log:** one line per `log_interval` with, per leg, stance or swing progress, the controlled foot
+  point, the target and the error, then the hull position, the ground under it and how far it has
+  moved since the trot armed.
+
+What the first check has to tell us:
+
+1. Do both legs cycle, half a cycle apart, without fighting each other?
+2. Can a foot **reach the ground**? In the 2026-12-05 logs the deployed feet hung 22.8 units above
+   the terrain while the hull rested 10 above it, so the first plant may be out of reach — the
+   `err` column says exactly how short the leg is. That is a design measurement, not a bug.
+3. Once a stance foot does reach, does the hull move by `stride` per cycle, or does the servo stall
+   (raise `torque_scale`) or slip (the foot drags)?
+4. Does the hull stay upright, or does the planted leg pull it down/over?
+
 ## Damage and failure
 
 Legs are ordinary damageable parts.
@@ -431,7 +464,10 @@ Two geometric limits matter:
    torque; log the joint angle, foot contact and hull movement.
    *Built 2026-12-05* (`src/gait.rs`, `lift_probe`), awaiting the play check.
 4. **IK probe**: one leg lifts and plants with the two-link IK, no hull translation.
+   *Built 2026-12-05* (`mode: "ik"`): foot point on a straight line, both joints driven, `err 0.00`
+   in play, hull perfectly still, calf kept level.
 5. **Two-leg gait**: front/rear near pair walks with A/D; measure speed, slip and body height.
+   *Built 2026-12-05* (`gait` section, `src/walk.rs`), awaiting the play check.
 6. **Four-leg gait**: add the far pair with the diagonal phases; tune torque, stride and depth.
 7. **Integration**: gear gate, damage fallback, map model untouched, release build.
 
