@@ -40,6 +40,8 @@
 //!     "duty": 0.55,
 //!     "lift": 10.0,
 //!     "torque_scale": 4.0,
+//!     "servo_gain": 4.0,
+//!     "servo_speed": 1.0,
 //!     "strut_hz": 1.0,
 //!     "log_interval": 0.5
 //!   },
@@ -71,8 +73,9 @@
 //!   walk toward -x/+x while held, `stride` is how far a foot plants ahead of the hip (the body
 //!   advances one stride per cycle), `period` is one cycle in game seconds, `duty` the planted
 //!   fraction (above `0.5` the legs overlap), `lift` the swing clearance, `torque_scale` the motor
-//!   torque as a multiple of the leg's own `m_mdl_leg_force`, `strut_hz` the strut spring frequency
-//!   while walking and `log_interval` the delay between log lines.
+//!   torque as a multiple of the leg's own `m_mdl_leg_force`, `servo_gain`/`servo_speed` the servo
+//!   (speed per radian of error, and its cap in rad/s), `strut_hz` the strut spring frequency while
+//!   walking and `log_interval` the delay between log lines.
 //!
 //! * `verbose_logging` prints one line per walker and period with its ceiling, capacity and speed.
 //! * `start_sound` is the sample a walker fleet plays when it is ordered to move; vanilla's own
@@ -237,6 +240,12 @@ pub(crate) struct Gait {
     pub(crate) lift: f32,
     /// Motor torque as a multiple of the leg's `m_mdl_leg_force`.
     pub(crate) torque_scale: f32,
+    /// Servo gain: motor speed per radian of joint-angle error.
+    pub(crate) servo_gain: f32,
+    /// Highest motor speed the servo may ask for, in radians per second.
+    ///
+    /// A heavy hull does not need a fast leg; a fast one throws it.
+    pub(crate) servo_speed: f32,
     /// Strut spring frequency while the trot runs, in Hz (`0` leaves the deployed value).
     pub(crate) strut_hz: f32,
     /// Delay between two log lines, in game seconds.
@@ -254,6 +263,8 @@ impl Default for Gait {
             duty: 0.55,
             lift: 10.0,
             torque_scale: 4.0,
+            servo_gain: 4.0,
+            servo_speed: 1.0,
             strut_hz: 1.0,
             log_interval: 0.5,
         }
@@ -484,6 +495,8 @@ impl Config {
                 ("stride", self.gait.stride),
                 ("period", self.gait.period),
                 ("torque_scale", self.gait.torque_scale),
+                ("servo_gain", self.gait.servo_gain),
+                ("servo_speed", self.gait.servo_speed),
                 ("log_interval", self.gait.log_interval),
             ] {
                 if !value.is_finite() || value <= 0.0 {

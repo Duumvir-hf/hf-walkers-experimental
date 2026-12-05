@@ -26,6 +26,13 @@ use crate::gait::{self, Assembly, Ik, Vec2};
 const SETTLE_SECONDS: f32 = 0.5;
 /// The two legs of the trot are half a cycle apart.
 const REAR_OFFSET: f32 = 0.5;
+/// A plant is kept inside this fraction of the leg's full reach.
+const REACH_MARGIN: f32 = 0.9;
+/// A foot this far from its plant means the plants belong to another scene; stop instead of
+/// dragging the hull across the map.
+const STALE_PLANT: f32 = 200.0;
+/// Stop walking when the hull has tipped this far (radians) from how it started.
+const TIP_LIMIT: f32 = 0.6;
 
 /// One leg of the trot.
 #[derive(Clone, Copy, Debug)]
@@ -61,6 +68,8 @@ struct Walk {
     elapsed: f32,
     last_log: f32,
     hull_start: Vec2,
+    /// The hull's own angle when the trot armed, for the tip guard.
+    angle_start: f32,
 }
 
 /// The live trot, or `None` when no walker is standing.
@@ -133,6 +142,65 @@ pub(crate) fn tick(config: &'static config::Config, dt: f32) {
         log_frame(walk, &report, held);
         walk.last_log = walk.elapsed;
     }
+
+    let stale = report
+        .iter()
+        .any(|leg| leg.error.is_finite() && leg.error > STALE_PLANT);
+    let tipped = hull_angle(walk.creature)
+        .is_some_and(|angle| gait::wrap_angle(angle - walk.angle_start).abs() > TIP_LIMIT);
+    if stale || tipped {
+        log::info!(
+            "hf_walkers: trot standing down: {}",
+            if tipped {
+                "the hull tipped past the limit"
+            } else {
+                "the plants are in a different scene"
+            }
+        );
+        stand_down(walk);
+        *run = None;
+    }
+}
+
+/// Stops every motor of the trot.
+fn stand_down(walk: &Walk) {
+    for leg in walk.legs {
+        gait::set_motor(leg.assembly.hip, 0.0, 0.0);
+        gait::set_motor(leg.assembly.knee, 0.0, 0.0);
+    }
+}
+
+/// The hull's own b2 angle, through the creature's frame part.
+fn hull_angle(creature: usize) -> Option<f32> {
+    // SAFETY: the caller proved the creature readable; `root_part` returns its frame.
+    let frame = unsafe { crate::battle::root_part(creature) };
+    if frame == 0 {
+        return None;
+    }
+
+    gait::body_angle(frame)
+}
+
+/// A swing that starts and ends with zero velocity (both the horizontal lerp and the arc use it).
+fn smooth(u: f32) -> f32 {
+    0.5 - 0.5 * (PI * u).cos()
+}
+
+/// Pulls `want` in toward `origin` when it is further than `max`, keeping its direction.
+fn clamp_reach(origin: Vec2, want: Vec2, max: f32) -> Vec2 {
+    let delta = Vec2 {
+        x: want.x - origin.x,
+        y: want.y - origin.y,
+    };
+    let length = (delta.x * delta.x + delta.y * delta.y).sqrt();
+    if !length.is_finite() || length <= max || length < 1e-3 {
+        return want;
+    }
+
+    Vec2 {
+        x: origin.x + delta.x / length * max,
+        y: origin.y + delta.y / length * max,
+    }
 }
 
 /// A leg's position in the cycle: `clock` plus its offset, wrapped into `[0, 1)`.
@@ -175,7 +243,7 @@ fn drive(clock: f32, direction: f32, leg: &mut Leg, settings: &config::Gait) -> 
         let hip = gait::hip_point(leg.assembly).unwrap_or(leg.plant);
         let x = hip.x + direction * settings.stride * 0.5;
         let ground = gait::ground_under(x);
-        leg.to = Vec2 {
+        let want = Vec2 {
             x,
             y: if ground.is_finite() {
                 ground
@@ -183,15 +251,21 @@ fn drive(clock: f32, direction: f32, leg: &mut Leg, settings: &config::Gait) -> 
                 leg.plant.y
             },
         };
+        // Never ask for a plant the leg can only reach fully stretched: that is the pose where the
+        // servo has no leverage and the hull gets thrown instead of walking.
+        leg.to = clamp_reach(hip, want, REACH_MARGIN * (leg.ik.l1 + leg.ik.l2));
     }
     leg.stance = stance;
 
     let target = if stance {
         leg.plant
     } else {
-        let progress = swing_progress(phase, duty);
-        let mut point = gait::lerp(leg.from, leg.to, progress);
-        point.y -= settings.lift * (PI * progress).sin();
+        // Eased in time as well as in space, so the foot leaves and meets the ground with no
+        // vertical speed; a linear swing slams the foot down at the plant and that impulse tips
+        // the hull.
+        let eased = smooth(swing_progress(phase, duty));
+        let mut point = gait::lerp(leg.from, leg.to, eased);
+        point.y -= settings.lift * (PI * eased).sin();
         point
     };
 
@@ -227,8 +301,20 @@ fn drive(clock: f32, direction: f32, leg: &mut Leg, settings: &config::Gait) -> 
     let thigh = gait::wrap_angle(a1 - pose.a1);
     let calf = gait::wrap_angle(a2 - pose.a2);
     let torque = gait::leg_torque(leg.assembly.thigh) * settings.torque_scale;
-    gait::servo_joint(leg.assembly.hip, thigh, torque);
-    gait::servo_joint(leg.assembly.knee, calf - thigh, torque);
+    gait::servo_joint(
+        leg.assembly.hip,
+        thigh,
+        torque,
+        settings.servo_gain,
+        settings.servo_speed,
+    );
+    gait::servo_joint(
+        leg.assembly.knee,
+        calf - thigh,
+        torque,
+        settings.servo_gain,
+        settings.servo_speed,
+    );
 
     report.foot = gait::controlled_foot(leg.ik, pose.hip, a1, a2);
     report.error = gait::distance(report.foot, target);
@@ -275,6 +361,7 @@ fn arm(creature: usize) -> Option<Walk> {
         elapsed: 0.0,
         last_log: 0.0,
         hull_start: Vec2 { x: 0.0, y: 0.0 },
+        angle_start: 0.0,
     })
 }
 
@@ -288,6 +375,7 @@ fn take_models(walk: &mut Walk) -> bool {
         x: hull.x,
         y: hull.y,
     };
+    walk.angle_start = hull_angle(walk.creature).unwrap_or(0.0);
 
     let mut seen = Vec::new();
     for (index, leg) in walk.legs.iter_mut().enumerate() {
@@ -523,4 +611,28 @@ mod tests {
         assert_eq!(vk("ab"), 0, "only single characters");
         assert_eq!(vk("Shift"), 0, "named keys outside the list");
     }
+}
+
+#[test]
+fn a_swing_starts_and_ends_without_speed() {
+    assert!(smooth(0.0).abs() < 1e-6);
+    assert!((smooth(1.0) - 1.0).abs() < 1e-6);
+
+    // The slope at both ends is ~0, which is what keeps the foot from stomping.
+    let step = 1e-3_f32;
+    assert!((smooth(step) - smooth(0.0)) / step < 0.01);
+    assert!((smooth(1.0) - smooth(1.0 - step)) / step < 0.01);
+}
+
+#[test]
+fn a_plant_is_kept_inside_the_legs_reach() {
+    let hip = Vec2 { x: 0.0, y: 0.0 };
+    let far = Vec2 { x: 10.0, y: 100.0 };
+    let clamped = clamp_reach(hip, far, 20.0);
+
+    assert!((gait::distance(clamped, hip) - 20.0).abs() < 1e-3);
+    assert!(clamped.x > 0.0 && clamped.y > 0.0, "the direction is kept");
+
+    let near = Vec2 { x: 1.0, y: 2.0 };
+    assert_eq!(clamp_reach(hip, near, 20.0), near);
 }

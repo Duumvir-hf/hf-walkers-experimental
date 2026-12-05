@@ -777,8 +777,14 @@ fn advance_ik(probe: &mut Probe, settings: &config::LiftProbe, dt: f32) {
             let thigh = wrap_angle(a1 - pose.a1);
             let calf = wrap_angle(a2 - pose.a2);
             let torque = leg_torque(assembly.thigh) * settings.torque_scale;
-            servo_joint(assembly.hip, thigh, torque);
-            servo_joint(assembly.knee, calf - thigh, torque);
+            servo_joint(assembly.hip, thigh, torque, SERVO_GAIN, SERVO_MAX_SPEED);
+            servo_joint(
+                assembly.knee,
+                calf - thigh,
+                torque,
+                SERVO_GAIN,
+                SERVO_MAX_SPEED,
+            );
 
             // The point the solver is putting on the target, for the log line.
             let knee = offset(pose.hip, polar(ik.l1, a1 + ik.theta0));
@@ -1002,7 +1008,7 @@ fn local_to_world(part: usize, point: Vec2) -> Option<Vec2> {
 }
 
 /// The body's own b2 angle (`b2Body::sweep.a`).
-fn body_angle(part: usize) -> Option<f32> {
+pub(crate) fn body_angle(part: usize) -> Option<f32> {
     if !mem::readable(part + BODY_B2, 8) {
         return None;
     }
@@ -1052,13 +1058,13 @@ fn foot_target(start: Vec2, lifted: Vec2, phase: Phase, progress: f32) -> Vec2 {
 }
 
 /// Drives one revolute toward an angle error.
-pub(crate) fn servo_joint(joint: usize, error: f32, torque: f32) {
+pub(crate) fn servo_joint(joint: usize, error: f32, torque: f32, gain: f32, max_speed: f32) {
     if error.abs() <= SERVO_DEADBAND {
         set_motor(joint, 0.0, 0.0);
         return;
     }
 
-    let speed = (error * SERVO_GAIN).clamp(-SERVO_MAX_SPEED, SERVO_MAX_SPEED);
+    let speed = (error * gain).clamp(-max_speed, max_speed);
     set_motor(joint, speed, torque);
 }
 

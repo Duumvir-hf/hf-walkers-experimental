@@ -38,7 +38,9 @@
     "lift": 10.0,
     "torque_scale": 4.0,
     "strut_hz": 1.0,
-    "log_interval": 0.5
+    "log_interval": 0.5,
+    "servo_gain": 4.0,
+    "servo_speed": 1.0
   },
   "legs": {
     "MDL_LEG_WALKER_FAST": {

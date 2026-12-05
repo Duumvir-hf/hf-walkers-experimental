@@ -224,7 +224,7 @@ unsafe fn oriented_size(body: usize, out: &mut Vec2) {
 ///
 /// # Safety
 /// `creature` must be a live creature.
-unsafe fn root_part(creature: usize) -> usize {
+pub(crate) unsafe fn root_part(creature: usize) -> usize {
     // SAFETY: the address is the game's own function with the documented signature.
     let get: RootPart = unsafe { std::mem::transmute(GET_ROOT_PART) };
     // SAFETY: the caller passes a live creature.
