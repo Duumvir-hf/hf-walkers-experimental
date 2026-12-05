@@ -308,6 +308,26 @@ That makes the leg's job visible: the thigh swings up around the hip over five s
 hangs from it, then the same motion returns it to exactly where it started.
 Nothing else on the ship moves by design.
 
+**Third build (same day, `bcd05e7`): the run reached the top but never came down.** The log of the
+5 s build showed
+`lift probe done after 4.99 s (stopped before the target): ... travelled 22.1 of 25.0 deg`:
+the stroke guard was the same number as the nominal stroke time, so a healthy lift hit the timeout
+one or two degrees short and never entered the hold or the lowering; the leg was left up with the
+motor off, which is why it only slumped later.
+Three fixes:
+
+* a stroke gets **twice** its nominal time plus a margin before it counts as stuck;
+* arrival now has a **one-degree tolerance** (`REACH_RADIANS`), and the lowering ends the same way;
+* a **stall test** (less than 0.002 rad of movement in 0.4 s) ends a stroke early — a leg whose start
+  angle sits outside the joint limits comes back onto the limit, not onto the start angle;
+* a **0.5 s settle phase** before the lift takes the start angle, because a freshly spawned ship's
+  joints are still being pulled onto their limits (one log showed a start angle of `-0.243` against
+  limits `[0.000, 1.571]`).
+
+The first log's "hull rose 5.5" is probably the **spawn settle**, not the strut: a later run showed
+the hull sinking 5.7 units in the first 1.5 s and then staying perfectly still for the rest of the
+cycle. With the settle phase in front of the lift, the next run measures a stationary hull.
+
 ## Damage and failure
 
 Legs are ordinary damageable parts.
