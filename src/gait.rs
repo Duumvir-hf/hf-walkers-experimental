@@ -38,6 +38,7 @@ use std::sync::Mutex;
 use patchy::{ReturnType, Trampoline};
 
 use crate::{battle, config, mem, patches, snapshot};
+use config::Mode;
 
 /// `MOV [RAX+0x10],RBX` + `MOV [RAX+0x18],RBP` inside `SomethingPhysicTask`.
 pub(crate) const SITE: usize = 0x1_4028_639b;
@@ -69,12 +70,26 @@ const JOINT_CW: usize = 0x110;
 const JOINT_SIZE: usize = 0x118;
 const JOINT_TYPE_STRUT: i32 = 0;
 const JOINT_TYPE_REVOLUTE: i32 = 1;
+/// `Joint.shiftB` (the B-side pin, in the B body's own frame) and `Joint.shiftA`.
+const JOINT_SHIFT_B: usize = 0xec;
+const JOINT_SHIFT_A: usize = 0xe4;
 /// `b2DistanceJoint::m_frequencyHz`.
 const B2_JOINT_FREQUENCY: usize = 0x80;
+/// `b2Body::sweep.a`, which is what `b2RevoluteJoint_GetJointAngle` reads.
+const B2_BODY_ANGLE: usize = 0x38;
+/// `Body` local→world point transform: vtable slot `+0xe8` (`Body::get_world_pos`), the same one
+/// the placement code reads the hull centre through. It accumulates the master chain itself.
+const LOCAL_TO_WORLD_SLOT: usize = 0xe8;
+/// The joint servo: motor speed = error x gain, capped, with a small deadband.
+const SERVO_GAIN: f32 = 8.0;
+const SERVO_MAX_SPEED: f32 = 3.0;
+const SERVO_DEADBAND: f32 = 0.01;
 
 /// `Body` fields the probe reads.
 const BODY_JOINTS: usize = 0x230;
 const BODY_LOGIC: usize = 0x3c4;
+/// The body's own b2 body (`Body+0x178`).
+const BODY_B2: usize = 0x178;
 /// The player's own ship (`Profile_IsPlayerShip` tests exactly this byte).
 const BODY_PLAYER: usize = 0xbd4;
 /// The creature's gear aggregate: `3` = deployed.
@@ -105,6 +120,37 @@ struct Sample {
     hull: f32,
     hip_length: f32,
     strut_hz: f32,
+}
+
+/// The two-link model of one leg, measured once from the live pose.
+///
+/// The pins come from the joints' own shifts (thigh-local, the same values `ShipLink_SnapBodyToAnchor`
+/// moves the bodies onto), so the model follows the hull exactly; the foot point is the calf's lowest
+/// point at the moment the model was taken, kept at a fixed angle relative to the calf.
+#[derive(Clone, Copy, Debug)]
+struct Ik {
+    /// The hip pin in the thigh's own frame (`Joint.shiftB` of the hip).
+    hip_shift: Vec2,
+    /// Hip pin to knee pin, constant.
+    l1: f32,
+    /// Knee pin to the foot point, constant.
+    l2: f32,
+    /// The knee-pin direction relative to the thigh's angle, constant.
+    theta0: f32,
+    /// The foot-point direction relative to the calf's angle, constant.
+    phi0: f32,
+    /// Where the foot point was when the lift started.
+    start: Vec2,
+    /// Where the foot point should be right now.
+    target: Vec2,
+}
+
+/// One frame of the leg's IK geometry.
+#[derive(Clone, Copy, Debug)]
+struct IkPose {
+    hip: Vec2,
+    a1: f32,
+    a2: f32,
 }
 
 /// Where a run is in its settle, up, hold, down cycle.
@@ -177,6 +223,7 @@ const REACH_RADIANS: f32 = 0.02;
 struct Probe {
     creature: usize,
     assembly: Assembly,
+    mode: Mode,
     start_angle: f32,
     travelled: f32,
     direction: f32,
@@ -192,6 +239,10 @@ struct Probe {
     max_clearance: f32,
     hull_start: f32,
     strut_hz: f32,
+    knee_strut_hz: f32,
+    ik: Option<Ik>,
+    foot_now: Vec2,
+    lift: f32,
     finished: bool,
 }
 
@@ -310,14 +361,29 @@ fn arm(config: &'static config::Config) -> Option<Probe> {
     let strut = mem_or_zero(assembly.hip + JOINT_LENGTH);
     let strut_max = mem_or_zero(assembly.hip + JOINT_LENGTH_MAX);
     let strut_hz = strut_frequency(assembly.hip_strut);
+    let knee_strut_hz = strut_frequency(assembly.knee_strut);
     let torque = leg_torque(assembly.thigh);
     let count = assemblies.len();
     let target = config.lift_probe.lift_degrees.abs().to_radians();
     let speed = target / config.lift_probe.seconds;
 
+    // The IK model is only meaningful once the leg exists; a leg whose pins cannot be read falls
+    // back to the hip stroke, which needs no geometry at all.
+    let ik = match config.lift_probe.mode {
+        Mode::Hip => None,
+        Mode::Ik => match ik_model(assembly) {
+            Some(model) => Some(model),
+            None => {
+                complaint("lift_probe.mode is \"ik\" but the leg's pins could not be read; using the hip stroke");
+                None
+            }
+        },
+    };
+    let mode = if ik.is_some() { Mode::Ik } else { Mode::Hip };
+
     log::info!(
-        "hf_walkers: lift probe on leg {wanted} of {count}, {oid} [{:#x}]: hip {:#x}, start \
-         {angle:.3} rad ({start_deg:.1} deg), limits [{lower:.3}, {upper:.3}], cw {cw:.0}, \
+        "hf_walkers: lift probe ({mode:?}) on leg {wanted} of {count}, {oid} [{:#x}]: hip {:#x}, \
+         start {angle:.3} rad ({start_deg:.1} deg), limits [{lower:.3}, {upper:.3}], cw {cw:.0}, \
          direction {direction:+.0}, {lift:.1} deg up in {seconds:.1} s ({speed:.3} rad/s), hold \
          {hold:.1} s, then back down, torque {torque:.0} x {scale:.1}, hip strut {strut:.1} (max \
          {strut_max:.1}) at {strut_hz:.2} Hz (probe {probe_hz:.2} Hz), hull y {hull:.1}",
@@ -334,6 +400,9 @@ fn arm(config: &'static config::Config) -> Option<Probe> {
     Some(Probe {
         creature,
         assembly,
+        mode,
+        lift: config.lift_probe.foot_lift,
+        ik,
         start_angle: angle,
         travelled: 0.0,
         direction,
@@ -348,6 +417,8 @@ fn arm(config: &'static config::Config) -> Option<Probe> {
         max_clearance: f32::NEG_INFINITY,
         hull_start: hull,
         strut_hz,
+        knee_strut_hz,
+        foot_now: Vec2 { x: 0.0, y: 0.0 },
         finished: false,
     })
 }
@@ -361,9 +432,15 @@ fn advance(probe: &mut Probe, settings: &config::LiftProbe, dt: f32) {
     // distance so it follows the lift instead of dragging the hull with it.
     if settings.strut_hz > 0.0 {
         set_strut_frequency(assembly.hip_strut, settings.strut_hz);
+        set_strut_frequency(assembly.knee_strut, settings.strut_hz);
     }
     servo(assembly.hip_strut);
     servo(assembly.knee_strut);
+
+    if probe.mode == Mode::Ik {
+        advance_ik(probe, settings, dt);
+        return;
+    }
 
     let angle = joint_angle(assembly.hip);
     // A leg that stops moving is at a limit or blocked: end the stroke instead of waiting for the
@@ -460,6 +537,9 @@ fn finish(probe: &mut Probe, sample: &Sample, outcome: Outcome) {
     // Give the strut back the stiffness the vanilla deployed pose had.
     if probe.strut_hz > 0.0 {
         set_strut_frequency(probe.assembly.hip_strut, probe.strut_hz);
+    }
+    if probe.knee_strut_hz > 0.0 {
+        set_strut_frequency(probe.assembly.knee_strut, probe.knee_strut_hz);
     }
     probe.finished = true;
 
@@ -628,6 +708,369 @@ fn assemblies(creature: usize) -> Vec<Assembly> {
     }
 
     found
+}
+
+/// Advances the probe by one physics frame in IK mode: the foot point follows a straight lift and
+/// back, the two joints are solved to it, and the stopwatch drives the phases.
+fn advance_ik(probe: &mut Probe, settings: &config::LiftProbe, dt: f32) {
+    let assembly = probe.assembly;
+    let Some(mut ik) = probe.ik else {
+        return;
+    };
+
+    probe.phase_elapsed += dt;
+    probe.elapsed += dt;
+
+    // Settle: motors off, then the model is taken again from the settled pose.
+    if probe.phase == Phase::Settle {
+        set_motor(assembly.hip, 0.0, 0.0);
+        set_motor(assembly.knee, 0.0, 0.0);
+        if probe.phase_elapsed >= SETTLE_SECONDS {
+            if let Some(model) = ik_model(assembly) {
+                ik = model;
+            }
+            probe.ik = Some(ik);
+            probe.phase = Phase::Lift;
+            probe.phase_elapsed = 0.0;
+            log::info!(
+                "hf_walkers: lift probe settled: foot ({:.1}, {:.1}), thigh {:.1} + calf {:.1} units",
+                ik.start.x,
+                ik.start.y,
+                ik.l1,
+                ik.l2
+            );
+        }
+
+        let settled = sample(probe);
+        probe.foot_now = ik.start;
+        if probe.elapsed >= probe.last_log + settings.log_interval {
+            log_ik_sample(probe, &settled);
+            probe.last_log = probe.elapsed;
+        }
+        return;
+    }
+
+    let stroke = settings.seconds.max(1e-3);
+    let guard = settings.seconds * 2.0 + 0.5;
+    let progress = (probe.phase_elapsed / stroke).clamp(0.0, 1.0);
+    let lifted = Vec2 {
+        x: ik.start.x,
+        y: ik.start.y - probe.lift,
+    };
+    let target = match probe.phase {
+        Phase::Hold => lifted,
+        Phase::Lower => lerp(lifted, ik.start, 1.0 - progress),
+        _ => lerp(ik.start, lifted, progress),
+    };
+
+    let Some(pose) = ik_pose(probe, ik) else {
+        finish(probe, &sample(probe), Outcome::LiftTimeout);
+        return;
+    };
+
+    match solve_ik(pose.hip, target, ik.l1, ik.l2, ik.theta0, ik.phi0, pose.a1) {
+        Some((a1, a2)) => {
+            // The revolute joint angles are the world-angle deltas (the parent's angle and the
+            // joint's reference cancel in the difference).
+            let thigh = wrap_angle(a1 - pose.a1);
+            let calf = wrap_angle(a2 - pose.a2);
+            let torque = leg_torque(assembly.thigh) * settings.torque_scale;
+            servo_joint(assembly.hip, thigh, torque);
+            servo_joint(assembly.knee, calf - thigh, torque);
+
+            // The point the solver is putting on the target, for the log line.
+            let knee = offset(pose.hip, polar(ik.l1, a1 + ik.theta0));
+            probe.foot_now = offset(knee, polar(ik.l2, a2 + ik.phi0));
+        }
+        None => {
+            // The target is on the hip itself (degenerate); do not spin the motors.
+            set_motor(assembly.hip, 0.0, 0.0);
+            set_motor(assembly.knee, 0.0, 0.0);
+            probe.foot_now = ik.start;
+        }
+    }
+
+    ik.target = target;
+    probe.ik = Some(ik);
+
+    let current = sample(probe);
+    probe.max_clearance = probe.max_clearance.max(current.clearance);
+    if probe.elapsed >= probe.last_log + settings.log_interval {
+        log_ik_sample(probe, &current);
+        probe.last_log = probe.elapsed;
+    }
+
+    match probe.phase {
+        Phase::Lift if progress >= 1.0 => {
+            probe.phase = Phase::Hold;
+            probe.phase_elapsed = 0.0;
+        }
+        Phase::Hold if probe.phase_elapsed >= settings.hold_seconds => {
+            probe.phase = Phase::Lower;
+            probe.phase_elapsed = 0.0;
+        }
+        Phase::Lower if progress >= 1.0 => {
+            set_motor(assembly.hip, 0.0, 0.0);
+            set_motor(assembly.knee, 0.0, 0.0);
+            finish(probe, &current, Outcome::RoundTrip);
+            return;
+        }
+        _ => {}
+    }
+
+    if probe.phase_elapsed >= guard {
+        finish(probe, &current, Outcome::LowerTimeout);
+    }
+}
+
+/// One line per interval in IK mode.
+fn log_ik_sample(probe: &Probe, sample: &Sample) {
+    let target = probe.ik.map_or(
+        Vec2 {
+            x: f32::NAN,
+            y: f32::NAN,
+        },
+        |ik| ik.target,
+    );
+    let error = distance(probe.foot_now, target);
+
+    log::info!(
+        "hf_walkers: lift probe {elapsed:.2} s {phase}: foot ({fx:.1}, {fy:.1}) target \
+         ({tx:.1}, {ty:.1}) err {error:.2}, hip {hip:.3} rad ({hip_deg:.1} deg), knee {knee:.3} \
+         rad ({knee_deg:.1} deg), clearance {clearance:.1}, hull {hull:.1}, strut {strut:.1} at \
+         {strut_hz:.2} Hz",
+        elapsed = probe.elapsed,
+        phase = probe.phase.name(),
+        fx = probe.foot_now.x,
+        fy = probe.foot_now.y,
+        tx = target.x,
+        ty = target.y,
+        hip = sample.hip,
+        hip_deg = sample.hip.to_degrees(),
+        knee = sample.knee,
+        knee_deg = sample.knee.to_degrees(),
+        clearance = sample.clearance,
+        hull = sample.hull,
+        strut = sample.hip_length,
+        strut_hz = sample.strut_hz,
+    );
+}
+
+/// Measures the leg's two-link model from the live pose.
+fn ik_model(assembly: Assembly) -> Option<Ik> {
+    let hip_shift = joint_shift(assembly.hip, JOINT_SHIFT_B)?;
+    let knee_shift = joint_shift(assembly.knee, JOINT_SHIFT_A)?;
+    let hip = local_to_world(assembly.thigh, hip_shift)?;
+    let knee = local_to_world(assembly.thigh, knee_shift)?;
+    let l1 = distance(hip, knee);
+    if !(l1 > 0.5) {
+        return None;
+    }
+
+    let a1 = body_angle(assembly.thigh)?;
+    let a2 = body_angle(assembly.calf)?;
+    let foot = foot_point(assembly.calf)?;
+    let l2 = distance(knee, foot);
+    if !(l2 > 0.5) {
+        return None;
+    }
+
+    Some(Ik {
+        hip_shift,
+        l1,
+        l2,
+        theta0: wrap_angle(angle_between(hip, knee) - a1),
+        phi0: wrap_angle(angle_between(knee, foot) - a2),
+        start: foot,
+        target: foot,
+    })
+}
+
+/// The leg's live geometry: the two pins, the foot point and the two body angles.
+fn ik_pose(probe: &Probe, ik: Ik) -> Option<IkPose> {
+    let assembly = probe.assembly;
+    let hip = local_to_world(assembly.thigh, ik.hip_shift)?;
+    let a1 = body_angle(assembly.thigh)?;
+    let a2 = body_angle(assembly.calf)?;
+
+    Some(IkPose { hip, a1, a2 })
+}
+
+/// Solves the two-link leg for a foot target.
+///
+/// `theta0` is the knee pin's direction relative to the thigh's angle and `phi0` the foot point's
+/// direction relative to the calf's, both measured once; `a1_now` picks the IK branch that is
+/// closest to the current pose, so the knee never flips sides mid-stroke.
+fn solve_ik(
+    hip: Vec2,
+    target: Vec2,
+    l1: f32,
+    l2: f32,
+    theta0: f32,
+    phi0: f32,
+    a1_now: f32,
+) -> Option<(f32, f32)> {
+    let dx = target.x - hip.x;
+    let dy = target.y - hip.y;
+    let raw = (dx * dx + dy * dy).sqrt();
+    if !raw.is_finite() || raw < 1e-4 {
+        return None;
+    }
+
+    // Keep the target off the two singularities (fully folded / fully stretched).
+    let shortest = (l1 - l2).abs() + 1e-3;
+    let longest = (l1 + l2 - 1e-3).max(shortest + 1e-3);
+    let d = raw.clamp(shortest, longest);
+    let reach = Vec2 {
+        x: hip.x + dx / raw * d,
+        y: hip.y + dy / raw * d,
+    };
+
+    let cos_alpha = ((l1 * l1 + d * d - l2 * l2) / (2.0 * l1 * d)).clamp(-1.0, 1.0);
+    let alpha = cos_alpha.acos();
+    let line = dy.atan2(dx);
+
+    let first = wrap_angle(line + alpha - theta0);
+    let second = wrap_angle(line - alpha - theta0);
+    let a1 = if wrap_angle(first - a1_now).abs() <= wrap_angle(second - a1_now).abs() {
+        first
+    } else {
+        second
+    };
+
+    let knee = offset(hip, polar(l1, a1 + theta0));
+    let a2 = wrap_angle((reach.y - knee.y).atan2(reach.x - knee.x) - phi0);
+
+    Some((a1, a2))
+}
+
+/// The world point of a joint's pin, in one of its bodies' frames.
+fn joint_shift(joint: usize, offset: usize) -> Option<Vec2> {
+    if joint == 0 || !mem::readable(joint + offset, 8) {
+        return None;
+    }
+
+    // SAFETY: the field range was just proved readable.
+    let point = unsafe {
+        Vec2 {
+            x: mem::read_f32(joint + offset),
+            y: mem::read_f32(joint + offset + 4),
+        }
+    };
+    point.x.is_finite().then_some(point)
+}
+
+/// A `Body`'s local→world point transform (vtable slot 3), the one the leg snap uses.
+fn local_to_world(part: usize, point: Vec2) -> Option<Vec2> {
+    if !mem::readable(part, 8) {
+        return None;
+    }
+
+    // SAFETY: the object header was just proved readable.
+    let vtable = unsafe { mem::read::<usize>(part) };
+    if !crate::in_image(vtable) || !mem::readable(vtable + LOCAL_TO_WORLD_SLOT, 8) {
+        return None;
+    }
+
+    // SAFETY: the vtable slot was just proved readable.
+    let function = unsafe { mem::read::<usize>(vtable + LOCAL_TO_WORLD_SLOT) };
+    if !crate::in_image(function) {
+        return None;
+    }
+
+    // SAFETY: the slot is the game's own point transform and the part is live.
+    let transform: unsafe extern "C" fn(usize, *mut Vec2) =
+        unsafe { std::mem::transmute(function) };
+    let mut out = point;
+    // SAFETY: the caller passes a live part and its own point.
+    unsafe { transform(part, &mut out) };
+
+    (out.x.is_finite() && out.y.is_finite()).then_some(out)
+}
+
+/// The body's own b2 angle (`b2Body::sweep.a`).
+fn body_angle(part: usize) -> Option<f32> {
+    if !mem::readable(part + BODY_B2, 8) {
+        return None;
+    }
+
+    // SAFETY: the field was just proved readable.
+    let b2 = unsafe { mem::read::<usize>(part + BODY_B2) };
+    if b2 == 0 || !mem::readable(b2 + B2_BODY_ANGLE, 4) {
+        return None;
+    }
+
+    // SAFETY: the b2 body was just proved readable.
+    let angle = unsafe { mem::read_f32(b2 + B2_BODY_ANGLE) };
+    angle.is_finite().then_some(angle)
+}
+
+/// The foot point: the part's world centre plus half its oriented height (y grows downwards, so
+/// this is its lowest point).
+fn foot_point(part: usize) -> Option<Vec2> {
+    let world = battle::world_point(part)?;
+    let mut point = Vec2 {
+        x: world.x,
+        y: world.y,
+    };
+    let mut size = Vec2::default();
+    // SAFETY: the part belongs to the creature being probed and is live.
+    unsafe { oriented_size(part, &mut size) };
+    let half = if size.y.is_finite() && size.y > 0.0 {
+        size.y * 0.5
+    } else {
+        0.0
+    };
+    point.y += half;
+
+    Some(point)
+}
+
+/// Drives one revolute toward an angle error.
+fn servo_joint(joint: usize, error: f32, torque: f32) {
+    if error.abs() <= SERVO_DEADBAND {
+        set_motor(joint, 0.0, 0.0);
+        return;
+    }
+
+    let speed = (error * SERVO_GAIN).clamp(-SERVO_MAX_SPEED, SERVO_MAX_SPEED);
+    set_motor(joint, speed, torque);
+}
+
+/// `from + (len cos angle, len sin angle)`.
+fn polar(len: f32, angle: f32) -> Vec2 {
+    Vec2 {
+        x: len * angle.cos(),
+        y: len * angle.sin(),
+    }
+}
+
+fn offset(point: Vec2, delta: Vec2) -> Vec2 {
+    Vec2 {
+        x: point.x + delta.x,
+        y: point.y + delta.y,
+    }
+}
+
+fn lerp(from: Vec2, to: Vec2, t: f32) -> Vec2 {
+    Vec2 {
+        x: from.x + (to.x - from.x) * t,
+        y: from.y + (to.y - from.y) * t,
+    }
+}
+
+fn distance(a: Vec2, b: Vec2) -> f32 {
+    ((b.x - a.x) * (b.x - a.x) + (b.y - a.y) * (b.y - a.y)).sqrt()
+}
+
+fn angle_between(from: Vec2, to: Vec2) -> f32 {
+    (to.y - from.y).atan2(to.x - from.x)
+}
+
+/// Wraps an angle into `[-pi, pi)`.
+fn wrap_angle(angle: f32) -> f32 {
+    use std::f32::consts::{PI, TAU};
+    (angle + PI).rem_euclid(TAU) - PI
 }
 
 /// True when the body is a landing-gear part.
@@ -901,6 +1344,48 @@ mod tests {
         // The stall test compares a rate against the commanded speed, so it cannot fire on arrival.
         assert!((0.0..1.0).contains(&STALL_SPEED_FRACTION));
         assert!(STALL_SECONDS > 0.0);
+    }
+
+    #[test]
+    fn the_ik_puts_the_foot_on_its_target() {
+        // A synthetic leg: the hip at the origin, a 10-unit thigh and a 10-unit calf, both pins
+        // straight along the body's own angle.
+        let hip = Vec2 { x: 0.0, y: 0.0 };
+        let (l1, l2) = (10.0_f32, 10.0_f32);
+        let target = Vec2 { x: 12.0, y: 6.0 };
+
+        let (a1, a2) = solve_ik(hip, target, l1, l2, 0.0, 0.0, 0.3).expect("reachable");
+
+        let knee = offset(hip, polar(l1, a1));
+        let foot = offset(knee, polar(l2, a2));
+        assert!(distance(foot, target) < 1e-3, "{foot:?} vs {target:?}");
+    }
+
+    #[test]
+    fn the_ik_keeps_the_knee_on_the_side_the_pose_is_on() {
+        let hip = Vec2 { x: 0.0, y: 0.0 };
+        let target = Vec2 { x: 12.0, y: 6.0 };
+
+        // Two valid branches; the one nearest the current thigh angle wins.
+        let (low, _) = solve_ik(hip, target, 10.0, 10.0, 0.0, 0.0, -0.5).unwrap();
+        let (high, _) = solve_ik(hip, target, 10.0, 10.0, 0.0, 0.0, 1.5).unwrap();
+
+        assert!((low - high).abs() > 0.1, "the branches differ");
+        assert!((low + 0.5).abs() < (low - 1.5).abs());
+        assert!((high - 1.5).abs() < (high + 0.5).abs());
+    }
+
+    #[test]
+    fn an_unreachable_target_is_clamped_to_the_legs_length() {
+        let hip = Vec2 { x: 0.0, y: 0.0 };
+        let far = Vec2 { x: 100.0, y: 0.0 };
+        let (a1, a2) = solve_ik(hip, far, 10.0, 10.0, 0.0, 0.0, 0.0).unwrap();
+
+        let knee = offset(hip, polar(10.0, a1));
+        let foot = offset(knee, polar(10.0, a2));
+        let reach = distance(foot, hip);
+        assert!(reach <= 20.0 && reach > 19.9, "{reach}");
+        assert!(foot.x > 0.0 && foot.y.abs() < 0.1, "{foot:?}");
     }
 
     #[test]

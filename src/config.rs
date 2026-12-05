@@ -22,7 +22,9 @@
 //!   "lift_probe": {
 //!     "enabled": false,
 //!     "leg": 0,
+//!     "mode": "hip",
 //!     "lift_degrees": 25.0,
+//!     "foot_lift": 12.0,
 //!     "seconds": 5.0,
 //!     "hold_seconds": 1.0,
 //!     "torque_scale": 4.0,
@@ -42,11 +44,12 @@
 //! }
 //! ```
 //!
-//! * `lift_probe` is the phase-4 single-leg lift diagnostic.
+//! * `lift_probe` is the phase-4 single-leg diagnostic.
 //!   `enabled` installs a physics-frame hook that lifts one leg and puts it back down, logging the
-//!   pose; `leg` picks the assembly (zero-based, the ship's own part order), `lift_degrees` how far
-//!   the hip turns (negative lowers it), `seconds` how long one stroke takes (up, and the same back
-//!   down), `hold_seconds` how long the leg is held at the top, `torque_scale` the motor torque as a
+//!   pose; `leg` picks the assembly (zero-based, the ship's own part order), `mode` is `hip` (one
+//!   revolute turns by `lift_degrees`) or `ik` (both joints follow the foot point a `foot_lift`
+//!   units up and back), `seconds` how long one stroke takes (up, and the same back down),
+//!   `hold_seconds` how long the leg is held at the top, `torque_scale` the motor torque as a
 //!   multiple of the leg's own `m_mdl_leg_force`, `strut_hz` the strut spring frequency while the
 //!   leg moves (`0` leaves vanilla's) and `log_interval` the delay between sample lines.
 //!   A disabled probe installs no hook at all.
@@ -188,6 +191,17 @@ impl Default for Config {
     }
 }
 
+/// How the probe moves the leg.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Mode {
+    /// Drive the hip revolute by an angle; the knee stays passive (the first probe).
+    #[default]
+    Hip,
+    /// Drive both joints so the foot point follows a straight lift and plant (the two-link IK).
+    Ik,
+}
+
 /// The single-leg lift probe: one hip, one run, one log line per interval.
 ///
 /// It is a diagnostic, so it ships disabled and does nothing until a tester turns it on.
@@ -198,10 +212,13 @@ pub(crate) struct LiftProbe {
     pub(crate) enabled: bool,
     /// Which leg assembly to lift, counted from zero in the ship's own part order.
     pub(crate) leg: u32,
-    /// How far to lift the hip, in degrees; a negative value lowers the leg instead.
+    /// `hip` turns one revolute, `ik` solves both joints for a foot target.
+    pub(crate) mode: Mode,
+    /// How far to lift the hip in `hip` mode, in degrees; a negative value lowers the leg instead.
     pub(crate) lift_degrees: f32,
-    /// How long one stroke takes: this many game seconds to lift `lift_degrees`, and the same to
-    /// bring the leg back down.
+    /// How far to lift the foot in `ik` mode, in game units.
+    pub(crate) foot_lift: f32,
+    /// How long one stroke takes: this many game seconds up, and the same to come back down.
     pub(crate) seconds: f32,
     /// Motor torque as a multiple of the leg's `m_mdl_leg_force`.
     pub(crate) torque_scale: f32,
@@ -221,7 +238,9 @@ impl Default for LiftProbe {
         Self {
             enabled: false,
             leg: 0,
+            mode: Mode::Hip,
             lift_degrees: 25.0,
+            foot_lift: 12.0,
             seconds: 5.0,
             hold_seconds: 1.0,
             torque_scale: 4.0,
@@ -352,6 +371,12 @@ impl Config {
                 errors.push(format!(
                     "lift_probe.lift_degrees: {} is not usable",
                     self.lift_probe.lift_degrees
+                ));
+            }
+            if !self.lift_probe.foot_lift.is_finite() || self.lift_probe.foot_lift <= 0.0 {
+                errors.push(format!(
+                    "lift_probe.foot_lift: {} is not usable",
+                    self.lift_probe.foot_lift
                 ));
             }
             if !self.lift_probe.seconds.is_finite() || self.lift_probe.seconds <= 0.0 {
