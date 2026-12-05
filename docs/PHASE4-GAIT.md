@@ -157,6 +157,28 @@ for the second revolute + strut pair in the design.
 If the editor instead attaches the leg to the *first leg* (mask `282` intersects `274`) or refuses
 the drop, the fallback is the two-pin mount block above.
 
+### Play check 2026-12-05: the clone stands but is unpowered
+
+Loading `walkersmall2` in a battle showed the duplicated pair **deployed** (the mod snaps every leg
+part, so they stand) but **without power**: only one joint body per hull block/ferma actually works
+in the vanilla build, which is the mount limit the user described.
+So the engine accepts the duplicate *data* and the mod finds three assemblies, but the ship builder
+only wires one joint set per block; the clone cannot be driven by the vanilla gear logic or by a
+gait controller.
+
+The workaround is on the design side, and the user owns it: two ferma blocks nested through child
+parts, or a leg mount on the outer slot of a 2x1 hull, so that a correctly mounted block carries two
+leg pairs at (essentially) the same 2D point.
+What the mod needs from that rig is only this: **each thigh must have its own revolute whose A side is
+a hull-side body and its own strut**; the mod walks the part list and the joints, so it does not care
+which block or slot they came from.
+A small hip offset between the twins is harmless — every leg gets its own IK target — it only makes
+the two silhouettes overlap imperfectly.
+
+This is required from **staged plan item 6 (the far pair)**, not before: the IK probe and the near-pair
+trot use the two legs on the two existing blocks, one assembly each.
+
+
 The duplicate legs should be **designated manually**, because the engine cannot classify a leg
 reliably once legs may have a different number of joints (a two-joint Г leg, a three-joint leg with a
 claw) and because both copies use the same prototypes.
@@ -251,6 +273,26 @@ What the play check has to answer:
 2. Does the foot rise (clearance grows) by roughly `L_thigh * sin(lift)` plus the knee fold?
 3. Does the hull sag or lift while one leg is held up (the other leg holds it)?
 4. Is there any limit or joint-iterator complaint in the log?
+
+### Play check 2026-12-05 (first run, `walkersmall2`)
+
+`lift probe on leg 0 of 3, MDL_LEG_WALKER_FAST: start 0.000 rad, limits [0.000, 1.571], cw 1,
+direction +1` — then:
+
+| t | hip | knee | foot | ground | clearance | hull | hip strut |
+|---|---|---|---|---|---|---|---|
+| 0.25 s | 3.9° | 0.1° | 611.7 | 638.8 | 27.1 | 595.4 | 22.7 |
+| 0.51 s | 11.3° | 0.1° | 610.1 | 639.0 | 28.9 | 595.4 | 21.4 |
+| 0.77 s | 18.8° | 0.1° | 608.4 | 639.1 | 30.8 | 595.4 | 20.0 |
+| 0.99 s | 25.1° | — | — | — | max 32.4 | 595.4 | 18.9 |
+
+* The hip travelled the **full 25.1°** in 0.99 s at 0.5 rad/s: `torque_scale 4` (1600) does not stall.
+* The calf followed **passively** (knee 0.1°, no knee motor): exactly what the probe drives.
+* The foot rose ~5 units and the **hull rose 5.5** (`600.9 -> 595.4`): the deployed hip strut is stiff
+  and the length servo lags one frame, so the spring dragged the hull up with the leg.
+  Vanilla softens a moving leg's strut to **1 Hz**; the probe now writes `strut_hz` (default `1.0`,
+  `0` = leave vanilla) on the hip strut and restores the deployed frequency when it stops.
+  That is the next thing to check.
 
 ## Damage and failure
 

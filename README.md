@@ -283,8 +283,9 @@ The key only changes how the mod *reads* the design; the parts themselves stay o
 `lift_probe` drives **one** hip motor once per battle and logs what the leg does.
 It exists to measure the phase-4 gait, so it ships disabled.
 `leg` picks the assembly, `lift_degrees` how far the hip turns (a negative value lowers it),
-`motor_speed` and `torque_scale` set the motor, `seconds` is the run's time budget and
-`log_interval` the sample spacing.
+`motor_speed` and `torque_scale` set the motor, `strut_hz` is the strut spring frequency while the
+leg moves (`0` keeps vanilla's stiffness, `1.0` matches what the game uses for a leg in motion),
+`seconds` is the run's time budget and `log_interval` the sample spacing.
 Each sample reports the hip and knee angle, the foot and hull heights and the terrain under the foot.
 The lines start with `hf_walkers: lift probe`, and nothing else is touched: the hull is never moved
 and no other joint is driven.
