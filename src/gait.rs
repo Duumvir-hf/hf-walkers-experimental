@@ -69,6 +69,8 @@ const JOINT_CW: usize = 0x110;
 const JOINT_SIZE: usize = 0x118;
 const JOINT_TYPE_STRUT: i32 = 0;
 const JOINT_TYPE_REVOLUTE: i32 = 1;
+/// `b2DistanceJoint::m_frequencyHz`.
+const B2_JOINT_FREQUENCY: usize = 0x80;
 
 /// `Body` fields the probe reads.
 const BODY_JOINTS: usize = 0x230;
@@ -117,6 +119,7 @@ struct Probe {
     last_log: f32,
     max_clearance: f32,
     hull_start: f32,
+    strut_hz: f32,
     finished: bool,
 }
 
@@ -227,6 +230,7 @@ fn arm(config: &'static config::Config) -> Option<Probe> {
     let upper = mem_or_zero(assembly.hip + JOINT_ANGLE_MAX);
     let strut = mem_or_zero(assembly.hip + JOINT_LENGTH);
     let strut_max = mem_or_zero(assembly.hip + JOINT_LENGTH_MAX);
+    let strut_hz = strut_frequency(assembly.hip_strut);
     let torque = leg_torque(assembly.thigh);
     let count = assemblies.len();
 
@@ -234,8 +238,8 @@ fn arm(config: &'static config::Config) -> Option<Probe> {
         "hf_walkers: lift probe on leg {wanted} of {count}, {oid} [{:#x}]: hip {:#x}, start \
          {angle:.3} rad ({start_deg:.1} deg), limits [{lower:.3}, {upper:.3}], cw {cw:.0}, \
          direction {direction:+.0}, {lift:.1} deg over {seconds:.1} s, torque {torque:.0} x \
-         {scale:.1}, speed {speed:.1} rad/s, hip strut {strut:.1} (max {strut_max:.1}), hull y \
-         {hull:.1}",
+         {scale:.1}, speed {speed:.1} rad/s, hip strut {strut:.1} (max {strut_max:.1}) at \
+         {strut_hz:.2} Hz (probe {probe_hz:.2} Hz), hull y {hull:.1}",
         assembly.thigh,
         assembly.hip,
         start_deg = angle.to_degrees(),
@@ -243,6 +247,7 @@ fn arm(config: &'static config::Config) -> Option<Probe> {
         seconds = config.lift_probe.seconds,
         scale = config.lift_probe.torque_scale,
         speed = config.lift_probe.motor_speed,
+        probe_hz = config.lift_probe.strut_hz,
     );
 
     Some(Probe {
@@ -256,6 +261,7 @@ fn arm(config: &'static config::Config) -> Option<Probe> {
         last_log: 0.0,
         max_clearance: f32::NEG_INFINITY,
         hull_start: hull,
+        strut_hz,
         finished: false,
     })
 }
@@ -264,8 +270,12 @@ fn arm(config: &'static config::Config) -> Option<Probe> {
 fn advance(probe: &mut Probe, settings: &config::LiftProbe, dt: f32) {
     let assembly = probe.assembly;
 
-    // The struts are stiff springs that hold the deployed pose; rewrite their length to the
-    // current anchor distance every frame so they follow the lift instead of fighting it.
+    // The struts are stiff springs that hold the deployed pose. Vanilla softens a moving leg's
+    // strut to 1 Hz, and the probe does the same, then length-servos it to the current anchor
+    // distance so it follows the lift instead of dragging the hull with it.
+    if settings.strut_hz > 0.0 {
+        set_strut_frequency(assembly.hip_strut, settings.strut_hz);
+    }
     servo(assembly.hip_strut);
     servo(assembly.knee_strut);
 
@@ -301,6 +311,10 @@ fn advance(probe: &mut Probe, settings: &config::LiftProbe, dt: f32) {
 /// The probe's final state: motor off and one summary line.
 fn finish(probe: &mut Probe, sample: &Sample) {
     set_motor(probe.assembly.hip, 0.0, 0.0);
+    // Give the strut back the stiffness the vanilla deployed pose had.
+    if probe.strut_hz > 0.0 {
+        set_strut_frequency(probe.assembly.hip_strut, probe.strut_hz);
+    }
     probe.finished = true;
 
     log::info!(
@@ -538,6 +552,36 @@ fn servo(joint: usize) {
     let update: unsafe extern "C" fn(usize) = unsafe { std::mem::transmute(UPDATE_LENGTH) };
     // SAFETY: the caller passes a live joint of the probed creature.
     unsafe { update(joint) };
+}
+
+/// The strut's b2 distance joint, when it exists.
+fn strut_b2(joint: usize) -> Option<usize> {
+    if joint == 0 || !mem::readable(joint + JOINT_B2, 8) {
+        return None;
+    }
+
+    // SAFETY: the field was just proved readable.
+    let b2 = unsafe { mem::read::<usize>(joint + JOINT_B2) };
+    (b2 != 0 && mem::readable(b2 + B2_JOINT_FREQUENCY, 4)).then_some(b2)
+}
+
+/// The strut's current spring frequency, or `0` when it cannot be read.
+fn strut_frequency(joint: usize) -> f32 {
+    strut_b2(joint).map_or(0.0, |b2| {
+        // SAFETY: `strut_b2` proved the field readable.
+        unsafe { mem::read_f32(b2 + B2_JOINT_FREQUENCY) }
+    })
+}
+
+/// Writes the strut's b2 spring frequency, which is what vanilla's state machine softens while a
+/// leg is moving (1 Hz) and restores on arrival.
+fn set_strut_frequency(joint: usize, hertz: f32) {
+    let Some(b2) = strut_b2(joint) else {
+        return;
+    };
+
+    // SAFETY: `strut_b2` proved the field writable as part of a live joint.
+    unsafe { mem::write_f32(b2 + B2_JOINT_FREQUENCY, hertz) };
 }
 
 /// The relative joint angle of a revolute, or `NaN` when its b2 joint is not there yet.

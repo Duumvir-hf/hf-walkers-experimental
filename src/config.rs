@@ -25,6 +25,7 @@
 //!     "lift_degrees": 25.0,
 //!     "motor_speed": 0.5,
 //!     "torque_scale": 4.0,
+//!     "strut_hz": 1.0,
 //!     "seconds": 3.0,
 //!     "log_interval": 0.25
 //!   },
@@ -45,8 +46,9 @@
 //!   `enabled` installs a physics-frame hook that drives one hip motor and logs the pose;
 //!   `leg` picks the assembly (zero-based, the ship's own part order), `lift_degrees` how far the
 //!   hip turns (negative lowers it), `motor_speed` the motor speed, `torque_scale` the torque as a
-//!   multiple of the leg's own `m_mdl_leg_force`, `seconds` how long a run may take and
-//!   `log_interval` the delay between sample lines.
+//!   multiple of the leg's own `m_mdl_leg_force`, `strut_hz` the strut spring frequency while the
+//!   leg moves (`0` leaves vanilla's), `seconds` how long a run may take and `log_interval` the
+//!   delay between sample lines.
 //!   A disabled probe installs no hook at all.
 //!
 //! * `verbose_logging` prints one line per walker and period with its ceiling, capacity and speed.
@@ -202,6 +204,11 @@ pub(crate) struct LiftProbe {
     pub(crate) motor_speed: f32,
     /// Motor torque as a multiple of the leg's `m_mdl_leg_force`.
     pub(crate) torque_scale: f32,
+    /// Strut spring frequency while the probe runs, in Hz.
+    ///
+    /// Vanilla softens a moving leg's strut to `1.0` Hz, which is what stops the spring from
+    /// dragging the hull along as the leg lifts; `0` leaves the deployed stiffness alone.
+    pub(crate) strut_hz: f32,
     /// How long the run may take before it stops and reports, in game seconds.
     pub(crate) seconds: f32,
     /// Delay between two sample lines, in game seconds.
@@ -216,6 +223,7 @@ impl Default for LiftProbe {
             lift_degrees: 25.0,
             motor_speed: 0.5,
             torque_scale: 4.0,
+            strut_hz: 1.0,
             seconds: 3.0,
             log_interval: 0.25,
         }
@@ -355,6 +363,12 @@ impl Config {
                 errors.push(format!(
                     "lift_probe.torque_scale: {} is not usable",
                     self.lift_probe.torque_scale
+                ));
+            }
+            if !self.lift_probe.strut_hz.is_finite() || self.lift_probe.strut_hz < 0.0 {
+                errors.push(format!(
+                    "lift_probe.strut_hz: {} is not usable",
+                    self.lift_probe.strut_hz
                 ));
             }
             if !self.lift_probe.seconds.is_finite() || self.lift_probe.seconds <= 0.0 {
@@ -511,6 +525,7 @@ mod tests {
         assert_eq!(probe.lift_degrees, 25.0);
         assert_eq!(probe.motor_speed, 0.5);
         assert_eq!(probe.torque_scale, 4.0);
+        assert_eq!(probe.strut_hz, 1.0);
         assert_eq!(probe.seconds, 3.0);
         assert_eq!(probe.log_interval, 0.25);
     }
@@ -521,6 +536,7 @@ mod tests {
             r#"{"lift_probe": {"enabled": true, "motor_speed": 0}}"#,
             r#"{"lift_probe": {"enabled": true, "motor_speed": -1}}"#,
             r#"{"lift_probe": {"enabled": true, "torque_scale": 0}}"#,
+            r#"{"lift_probe": {"enabled": true, "strut_hz": -1}}"#,
             r#"{"lift_probe": {"enabled": true, "seconds": 0}}"#,
             r#"{"lift_probe": {"enabled": true, "log_interval": 0}}"#,
         ] {

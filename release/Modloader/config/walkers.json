@@ -22,6 +22,7 @@
     "lift_degrees": 25.0,
     "motor_speed": 0.5,
     "torque_scale": 4.0,
+    "strut_hz": 1.0,
     "seconds": 3.0,
     "log_interval": 0.25
   },
