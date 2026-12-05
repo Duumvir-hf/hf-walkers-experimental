@@ -367,11 +367,12 @@ The test is now a **rate**: slower than 10 % of the commanded motor speed for 0.
 
 The first build that moves the hull. Two legs, half a cycle apart, and **A/D** for the direction.
 
-* **Which legs:** a **designated** leg (its thigh part name listed in `gait.legs`, value
-  `front-near` / `front-far` / `rear-near` / `rear-far`) walks with the phase of its role and only
-  designated legs walk. Without designation the legs are picked by hip position: up to two per hip
-  (near and far copy), with the diagonal pairs in phase, and a two-leg walker gets one per hip, half
-  a cycle apart. The clones are recognised by sharing a hip position within 2 units.
+* **Which legs:** a **designated** leg (its thigh part name listed in `gait.legs`, value `a` or `b`)
+  walks with its group's phase and only designated legs walk; the group is the **diagonal pair**
+  (front-left + rear-right, or front-right + rear-left), so opposing legs are named together and a
+  group can hold any number of legs. Without designation the legs are picked by hip position: up to
+  two per hip (near and far copy), with the diagonal pairs in phase, and a two-leg walker gets one per
+  hip, half a cycle apart. The clones are recognised by sharing a hip position within 2 units.
   At arming the log lists every thigh it found (`trot found <oid> at hip (x, y)`) so the names for
   the designation map are right there.
 * **The cycle:** `period` seconds per full cycle; a leg is planted for `duty` of it (0.55 by default,

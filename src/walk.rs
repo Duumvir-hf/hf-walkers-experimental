@@ -449,8 +449,10 @@ fn take_models(walk: &mut Walk) -> bool {
             None => (f32::NAN, f32::NAN),
         };
         log::info!(
-            "hf_walkers: trot leg {index} (phase {offset:.2}) planted at ({:.1}, {:.1}), thigh \
-             {:.1} + calf {:.1} units; hip {hip_height:.1} above the ground, reach {:.1} -> {:.1}",
+            "hf_walkers: trot leg {index} (group {}, phase {offset:.2}) planted at ({:.1}, {:.1}), \
+             thigh {:.1} + calf {:.1} units; hip {hip_height:.1} above the ground, reach {:.1} -> \
+             {:.1}",
+            if offset > 0.25 { "b" } else { "a" },
             ik.start.x,
             ik.start.y,
             ik.l1,
@@ -469,10 +471,10 @@ fn take_models(walk: &mut Walk) -> bool {
 
 /// The legs to walk, each with its phase offset, as `(assembly, offset)`.
 ///
-/// A **designated** leg (its thigh part name listed in `gait.legs`) takes its phase from its role and
-/// only designated legs walk. Otherwise the legs are picked by hip position: the two legs at one hip
-/// are the near and far copy of one visible leg, the diagonal pairs share a phase, and a two-leg
-/// walker gets one leg per hip, half a cycle apart.
+/// A **designated** leg (its thigh part name listed in `gait.legs`) takes its phase from its diagonal
+/// group and only designated legs walk. Otherwise the legs are picked by hip position: the two legs at
+/// one hip are the near and far copy of one visible leg, the diagonal pairs share a phase, and a
+/// two-leg walker gets one leg per hip, half a cycle apart.
 fn pick_legs(creature: usize, settings: &config::Gait) -> Vec<(Assembly, f32)> {
     let all = gait::assemblies(creature);
     if !settings.legs.is_empty() {
@@ -485,24 +487,21 @@ fn pick_legs(creature: usize, settings: &config::Gait) -> Vec<(Assembly, f32)> {
     positioned(&all)
 }
 
-/// The legs whose thigh part name is listed in `gait.legs`, one per role.
+/// The legs whose thigh part name is listed in `gait.legs`, each in its group.
 fn designated(all: &[Assembly], settings: &config::Gait) -> Option<Vec<(Assembly, f32)>> {
     let mut picked: Vec<(Assembly, f32)> = Vec::new();
     for assembly in all {
         let Some(oid) = mem::oid(assembly.thigh) else {
             continue;
         };
-        let Some((_, role)) = settings
+        let Some((_, group)) = settings
             .legs
             .iter()
             .find(|(name, _)| name.eq_ignore_ascii_case(oid))
         else {
             continue;
         };
-        if picked.iter().any(|(_, offset)| offset == &role.offset()) {
-            continue;
-        }
-        picked.push((*assembly, role.offset()));
+        picked.push((*assembly, group.offset()));
     }
 
     (!picked.is_empty()).then_some(picked)

@@ -217,26 +217,23 @@ impl Default for Config {
     }
 }
 
-/// What one designated leg does in the cycle.
+/// The two alternating diagonal groups of a trot.
+///
+/// The opposing legs walk together: group `a` is one diagonal (front-left + rear-right), group `b`
+/// the other, half a cycle later.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
-#[serde(rename_all = "kebab-case")]
-pub(crate) enum LegRole {
-    /// Front of the hull, near side: walks with the rear-far leg.
-    FrontNear,
-    /// Front of the hull, far side: half a cycle later.
-    FrontFar,
-    /// Rear of the hull, near side: half a cycle later.
-    RearNear,
-    /// Rear of the hull, far side: walks with the front-near leg.
-    RearFar,
+#[serde(rename_all = "lowercase")]
+pub(crate) enum LegGroup {
+    A,
+    B,
 }
 
-impl LegRole {
-    /// The leg's phase offset in the cycle.
+impl LegGroup {
+    /// The group's phase offset in the cycle.
     pub(crate) fn offset(self) -> f32 {
         match self {
-            Self::FrontNear | Self::RearFar => 0.0,
-            Self::FrontFar | Self::RearNear => 0.5,
+            Self::A => 0.0,
+            Self::B => 0.5,
         }
     }
 }
@@ -278,11 +275,12 @@ pub(crate) struct Gait {
     pub(crate) strut_hz: f32,
     /// Delay between two log lines, in game seconds.
     pub(crate) log_interval: f32,
-    /// Leg designation: thigh part name -> role.
+    /// Leg designation: thigh part name -> diagonal group.
     ///
-    /// When any leg is named here, only the named legs walk (one per role) and their phase comes
-    /// from the role; otherwise the legs are picked and phased by their hip positions.
-    pub(crate) legs: HashMap<String, LegRole>,
+    /// When any leg is named here, only the named legs walk and each takes its group's phase
+    /// (`a` and `b` are half a cycle apart); otherwise the legs are picked and phased by hip
+    /// position. Several legs may share a group.
+    pub(crate) legs: HashMap<String, LegGroup>,
 }
 
 impl Default for Gait {
@@ -659,14 +657,12 @@ mod tests {
     }
 
     #[test]
-    fn the_designated_roles_pair_the_diagonals() {
-        assert_eq!(LegRole::FrontNear.offset(), 0.0);
-        assert_eq!(LegRole::RearFar.offset(), 0.0);
-        assert_eq!(LegRole::FrontFar.offset(), 0.5);
-        assert_eq!(LegRole::RearNear.offset(), 0.5);
+    fn the_two_groups_are_half_a_cycle_apart() {
+        assert_eq!(LegGroup::A.offset(), 0.0);
+        assert_eq!(LegGroup::B.offset(), 0.5);
 
-        let role: LegRole = serde_json::from_str("\"front-far\"").unwrap();
-        assert_eq!(role, LegRole::FrontFar);
+        let group: LegGroup = serde_json::from_str("\"b\"").unwrap();
+        assert_eq!(group, LegGroup::B);
     }
 
     #[test]
