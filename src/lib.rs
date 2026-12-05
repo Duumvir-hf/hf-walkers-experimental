@@ -22,6 +22,7 @@ mod mem;
 mod motion;
 mod patches;
 mod sound;
+mod walk;
 mod warning;
 
 use std::sync::{
@@ -213,8 +214,8 @@ unsafe fn install() -> Result<(), String> {
         Err(error) => log::error!("hf_walkers: battle ground spawn not installed: {error}"),
     }
 
-    // Phase 4 diagnostics: one hip motor driven from the physics task, and nothing else.
-    if snapshot().is_some_and(|config| config.lift_probe.enabled) {
+    // Phase 4: the trot or the single-leg probe, whichever the config asks for.
+    if snapshot().is_some_and(|config| config.lift_probe.enabled || config.gait.enabled) {
         // SAFETY: the site is the argument save just before `b2World_Step`.
         match unsafe {
             session.detour_trampoline(gait::SITE, gait::STOLEN.len(), gait::trampoline())

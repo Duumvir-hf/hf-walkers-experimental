@@ -100,13 +100,13 @@ const LEG_LOGIC: i32 = 400;
 
 /// The `Joint` chain and bodies of one leg assembly, as the probe needs them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Assembly {
-    thigh: usize,
-    calf: usize,
-    hip: usize,
-    hip_strut: usize,
-    knee: usize,
-    knee_strut: usize,
+pub(crate) struct Assembly {
+    pub(crate) thigh: usize,
+    pub(crate) calf: usize,
+    pub(crate) hip: usize,
+    pub(crate) hip_strut: usize,
+    pub(crate) knee: usize,
+    pub(crate) knee_strut: usize,
 }
 
 /// One sample of the leg's pose, for the log line.
@@ -128,29 +128,29 @@ struct Sample {
 /// moves the bodies onto), so the model follows the hull exactly; the foot point is the calf's lowest
 /// point at the moment the model was taken, kept at a fixed angle relative to the calf.
 #[derive(Clone, Copy, Debug)]
-struct Ik {
+pub(crate) struct Ik {
     /// The hip pin in the thigh's own frame (`Joint.shiftB` of the hip).
-    hip_shift: Vec2,
+    pub(crate) hip_shift: Vec2,
     /// Hip pin to knee pin, constant.
-    l1: f32,
+    pub(crate) l1: f32,
     /// Knee pin to the foot point, constant.
-    l2: f32,
+    pub(crate) l2: f32,
     /// The knee-pin direction relative to the thigh's angle, constant.
-    theta0: f32,
+    pub(crate) theta0: f32,
     /// The foot-point direction relative to the calf's angle, constant.
-    phi0: f32,
+    pub(crate) phi0: f32,
     /// Where the foot point was when the lift started.
-    start: Vec2,
+    pub(crate) start: Vec2,
     /// Where the foot point should be right now.
-    target: Vec2,
+    pub(crate) target: Vec2,
 }
 
 /// One frame of the leg's IK geometry.
 #[derive(Clone, Copy, Debug)]
-struct IkPose {
-    hip: Vec2,
-    a1: f32,
-    a2: f32,
+pub(crate) struct IkPose {
+    pub(crate) hip: Vec2,
+    pub(crate) a1: f32,
+    pub(crate) a2: f32,
 }
 
 /// Where a run is in its settle, up, hold, down cycle.
@@ -256,9 +256,9 @@ static LAST_COMPLAINT: Mutex<Option<&'static str>> = Mutex::new(None);
 /// A pair of world coordinates, as the game passes them around.
 #[repr(C)]
 #[derive(Clone, Copy, Default, Debug, PartialEq)]
-struct Vec2 {
-    x: f32,
-    y: f32,
+pub(crate) struct Vec2 {
+    pub(crate) x: f32,
+    pub(crate) y: f32,
 }
 
 /// The trampoline: run the frame hook, replay the stolen saves, resume.
@@ -275,16 +275,22 @@ unsafe extern "C" fn physics_frame() {
     let _ = catch_unwind(AssertUnwindSafe(tick));
 }
 
-/// One physics frame: advance a running probe, or arm one on the player's walker.
+/// One physics frame: run the trot, or advance a running probe (the two never run together).
 fn tick() {
     let Some(config) = snapshot() else {
         return;
     };
+
+    let dt = frame_delta();
+
+    if config.gait.enabled {
+        crate::walk::tick(config, dt);
+        return;
+    }
     if !config.lift_probe.enabled {
         return;
     }
 
-    let dt = frame_delta();
     let mut run = RUN.lock().unwrap_or_else(|error| error.into_inner());
 
     match run.as_mut() {
@@ -313,7 +319,7 @@ fn tick() {
 }
 
 /// Seconds since the previous physics frame, clamped so a hitch cannot swing the leg in one step.
-fn frame_delta() -> f32 {
+pub(crate) fn frame_delta() -> f32 {
     let Some(now) = mem::game_clock() else {
         return 0.0;
     };
@@ -329,7 +335,7 @@ fn frame_delta() -> f32 {
 }
 
 /// The player's most recently spawned walker, if one is standing in a battle right now.
-fn last_player_walker() -> Option<usize> {
+pub(crate) fn last_player_walker() -> Option<usize> {
     battle::settled_walkers()
         .into_iter()
         .rev()
@@ -661,7 +667,7 @@ fn motor_direction(joint: usize) -> f32 {
 }
 
 /// `m_mdl_leg_force` of a leg part (the gear state machine's motor torque).
-fn leg_torque(part: usize) -> f32 {
+pub(crate) fn leg_torque(part: usize) -> f32 {
     patches::stats_of_part(part).map_or(0.0, |stats| {
         // SAFETY: `stats_of_part` proved the record readable.
         unsafe { mem::read_f32(stats + patches::STATS_LEG_FORCE) }
@@ -672,7 +678,7 @@ fn leg_torque(part: usize) -> f32 {
 ///
 /// A knee is a revolute whose B side is a leg part and whose A side is also a leg part, so the
 /// thigh is the knee's A side and the calf its B side; the hip is the thigh's own revolute.
-fn assemblies(creature: usize) -> Vec<Assembly> {
+pub(crate) fn assemblies(creature: usize) -> Vec<Assembly> {
     let mut legs: Vec<usize> = Vec::new();
     patches::walk_parts(creature, &mut |part| {
         if is_leg(part) {
@@ -759,7 +765,7 @@ fn advance_ik(probe: &mut Probe, settings: &config::LiftProbe, dt: f32) {
     };
     let target = foot_target(ik.start, lifted, probe.phase, progress);
 
-    let Some(pose) = ik_pose(probe, ik) else {
+    let Some(pose) = ik_pose(assembly, ik) else {
         finish(probe, &sample(probe), Outcome::LiftTimeout);
         return;
     };
@@ -853,7 +859,7 @@ fn log_ik_sample(probe: &Probe, sample: &Sample) {
 }
 
 /// Measures the leg's two-link model from the live pose.
-fn ik_model(assembly: Assembly) -> Option<Ik> {
+pub(crate) fn ik_model(assembly: Assembly) -> Option<Ik> {
     let hip_shift = joint_shift(assembly.hip, JOINT_SHIFT_B)?;
     let knee_shift = joint_shift(assembly.knee, JOINT_SHIFT_A)?;
     let hip = local_to_world(assembly.thigh, hip_shift)?;
@@ -883,8 +889,7 @@ fn ik_model(assembly: Assembly) -> Option<Ik> {
 }
 
 /// The leg's live geometry: the two pins, the foot point and the two body angles.
-fn ik_pose(probe: &Probe, ik: Ik) -> Option<IkPose> {
-    let assembly = probe.assembly;
+pub(crate) fn ik_pose(assembly: Assembly, ik: Ik) -> Option<IkPose> {
     let hip = local_to_world(assembly.thigh, ik.hip_shift)?;
     let a1 = body_angle(assembly.thigh)?;
     let a2 = body_angle(assembly.calf)?;
@@ -892,12 +897,24 @@ fn ik_pose(probe: &Probe, ik: Ik) -> Option<IkPose> {
     Some(IkPose { hip, a1, a2 })
 }
 
+/// The hip pin in world space (the point each leg swings around).
+pub(crate) fn hip_point(assembly: Assembly) -> Option<Vec2> {
+    let shift = joint_shift(assembly.hip, JOINT_SHIFT_B)?;
+    local_to_world(assembly.thigh, shift)
+}
+
+/// The point the solver is putting on the target, for the log lines.
+pub(crate) fn controlled_foot(ik: Ik, hip: Vec2, a1: f32, a2: f32) -> Vec2 {
+    let knee = offset(hip, polar(ik.l1, a1 + ik.theta0));
+    offset(knee, polar(ik.l2, a2 + ik.phi0))
+}
+
 /// Solves the two-link leg for a foot target.
 ///
 /// `theta0` is the knee pin's direction relative to the thigh's angle and `phi0` the foot point's
 /// direction relative to the calf's, both measured once; `a1_now` picks the IK branch that is
 /// closest to the current pose, so the knee never flips sides mid-stroke.
-fn solve_ik(
+pub(crate) fn solve_ik(
     hip: Vec2,
     target: Vec2,
     l1: f32,
@@ -1003,7 +1020,7 @@ fn body_angle(part: usize) -> Option<f32> {
 
 /// The foot point: the part's world centre plus half its oriented height (y grows downwards, so
 /// this is its lowest point).
-fn foot_point(part: usize) -> Option<Vec2> {
+pub(crate) fn foot_point(part: usize) -> Option<Vec2> {
     let world = battle::world_point(part)?;
     let mut point = Vec2 {
         x: world.x,
@@ -1035,7 +1052,7 @@ fn foot_target(start: Vec2, lifted: Vec2, phase: Phase, progress: f32) -> Vec2 {
 }
 
 /// Drives one revolute toward an angle error.
-fn servo_joint(joint: usize, error: f32, torque: f32) {
+pub(crate) fn servo_joint(joint: usize, error: f32, torque: f32) {
     if error.abs() <= SERVO_DEADBAND {
         set_motor(joint, 0.0, 0.0);
         return;
@@ -1046,37 +1063,37 @@ fn servo_joint(joint: usize, error: f32, torque: f32) {
 }
 
 /// `from + (len cos angle, len sin angle)`.
-fn polar(len: f32, angle: f32) -> Vec2 {
+pub(crate) fn polar(len: f32, angle: f32) -> Vec2 {
     Vec2 {
         x: len * angle.cos(),
         y: len * angle.sin(),
     }
 }
 
-fn offset(point: Vec2, delta: Vec2) -> Vec2 {
+pub(crate) fn offset(point: Vec2, delta: Vec2) -> Vec2 {
     Vec2 {
         x: point.x + delta.x,
         y: point.y + delta.y,
     }
 }
 
-fn lerp(from: Vec2, to: Vec2, t: f32) -> Vec2 {
+pub(crate) fn lerp(from: Vec2, to: Vec2, t: f32) -> Vec2 {
     Vec2 {
         x: from.x + (to.x - from.x) * t,
         y: from.y + (to.y - from.y) * t,
     }
 }
 
-fn distance(a: Vec2, b: Vec2) -> f32 {
+pub(crate) fn distance(a: Vec2, b: Vec2) -> f32 {
     ((b.x - a.x) * (b.x - a.x) + (b.y - a.y) * (b.y - a.y)).sqrt()
 }
 
-fn angle_between(from: Vec2, to: Vec2) -> f32 {
+pub(crate) fn angle_between(from: Vec2, to: Vec2) -> f32 {
     (to.y - from.y).atan2(to.x - from.x)
 }
 
 /// Wraps an angle into `[-pi, pi)`.
-fn wrap_angle(angle: f32) -> f32 {
+pub(crate) fn wrap_angle(angle: f32) -> f32 {
     use std::f32::consts::{PI, TAU};
     (angle + PI).rem_euclid(TAU) - PI
 }
@@ -1141,7 +1158,7 @@ fn find_joint(part: usize, kind: i32) -> Option<usize> {
 }
 
 /// `Joint_SetMotor`.
-fn set_motor(joint: usize, speed: f32, torque: f32) {
+pub(crate) fn set_motor(joint: usize, speed: f32, torque: f32) {
     if joint == 0 {
         return;
     }
@@ -1153,7 +1170,7 @@ fn set_motor(joint: usize, speed: f32, torque: f32) {
 }
 
 /// `Link_UpdateDistance`: rewrite the strut's length from the current anchor distance.
-fn servo(joint: usize) {
+pub(crate) fn servo(joint: usize) {
     if joint == 0 {
         return;
     }
@@ -1185,7 +1202,7 @@ fn strut_frequency(joint: usize) -> f32 {
 
 /// Writes the strut's b2 spring frequency, which is what vanilla's state machine softens while a
 /// leg is moving (1 Hz) and restores on arrival.
-fn set_strut_frequency(joint: usize, hertz: f32) {
+pub(crate) fn set_strut_frequency(joint: usize, hertz: f32) {
     let Some(b2) = strut_b2(joint) else {
         return;
     };
@@ -1213,7 +1230,7 @@ fn joint_angle(joint: usize) -> f32 {
 }
 
 /// The heightmap sample under `x`, or `NaN` when the terrain cannot be read.
-fn ground_under(x: f32) -> f32 {
+pub(crate) fn ground_under(x: f32) -> f32 {
     if !x.is_finite() {
         return f32::NAN;
     }

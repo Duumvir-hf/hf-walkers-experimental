@@ -1,0 +1,505 @@
+//! Phase 4, second code: the near-pair trot.
+//!
+//! Two legs walk the hull: the one at the low x and the one at the high x of the ship, half a cycle
+//! apart. Each leg alternates a **stance** (the foot point is pinned to a world point and the
+//! servos carry the hull over it) with a **swing** (the foot point arcs to the next plant, half a
+//! stride ahead of the hip and on the ground).
+//!
+//! The controller never writes a hull position, velocity or impulse: the hull moves only because the
+//! planted feet push against the ground. That is the whole point of the stage.
+//!
+//! `A` and `D` (configurable) pick the direction and keep the gait running; releasing them finishes
+//! the cycle and stands, because the cycle ends at the moment both legs are planted.
+//!
+//! Everything geometric is shared with the lift probe (`crate::gait`): the two-link model, the pin
+//! transforms and the IK solver.
+
+use std::f32::consts::PI;
+use std::sync::Mutex;
+
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+
+use crate::config;
+use crate::gait::{self, Assembly, Ik, Vec2};
+
+/// How long after the spawn the model is taken, so the joints have settled onto their limits.
+const SETTLE_SECONDS: f32 = 0.5;
+/// The two legs of the trot are half a cycle apart.
+const REAR_OFFSET: f32 = 0.5;
+
+/// One leg of the trot.
+#[derive(Clone, Copy, Debug)]
+struct Leg {
+    assembly: Assembly,
+    ik: Ik,
+    /// Where the foot point stands while this leg carries the hull.
+    plant: Vec2,
+    /// Where the swing started.
+    from: Vec2,
+    /// Where the swing is going.
+    to: Vec2,
+    /// Phase offset in the cycle.
+    offset: f32,
+    /// Last frame's stance flag, for the transitions.
+    stance: bool,
+}
+
+/// The walker's current trot.
+#[derive(Clone, Copy, Debug)]
+struct Walk {
+    creature: usize,
+    legs: [Leg; 2],
+    /// Cycle position in `[0, 1)`.
+    clock: f32,
+    /// `+1` walks toward +x, `-1` toward -x.
+    direction: f32,
+    /// Keys released: finish the cycle, then stand.
+    stopping: bool,
+    /// Time since arming, before the models are taken.
+    settle: f32,
+    armed: bool,
+    elapsed: f32,
+    last_log: f32,
+    hull_start: Vec2,
+}
+
+/// The live trot, or `None` when no walker is standing.
+static RUN: Mutex<Option<Walk>> = Mutex::new(None);
+/// One line per distinct setup problem.
+static LAST_COMPLAINT: Mutex<Option<&'static str>> = Mutex::new(None);
+
+/// Runs one physics frame of the trot.
+pub(crate) fn tick(config: &'static config::Config, dt: f32) {
+    let settings = &config.gait;
+
+    // The ship has to still be the player's standing walker.
+    let Some(creature) = gait::last_player_walker() else {
+        *RUN.lock().unwrap_or_else(|error| error.into_inner()) = None;
+        return;
+    };
+
+    let mut run = RUN.lock().unwrap_or_else(|error| error.into_inner());
+    if !matches!(run.as_ref(), Some(walk) if walk.creature == creature) {
+        *run = arm(creature);
+    }
+
+    let Some(walk) = run.as_mut() else {
+        return;
+    };
+
+    walk.elapsed += dt;
+
+    if !walk.armed {
+        walk.settle += dt;
+        if walk.settle >= SETTLE_SECONDS {
+            if !take_models(walk) {
+                *run = None;
+                return;
+            }
+            walk.armed = true;
+            log_setup(walk, settings);
+        }
+        return;
+    }
+
+    // Input: a held key sets the direction and keeps the cycle running.
+    let held = key_direction(settings);
+    if let Some(direction) = held {
+        walk.direction = direction;
+        walk.stopping = false;
+    } else if walk.clock > 0.0 {
+        walk.stopping = true;
+    }
+
+    let running = held.is_some() || walk.stopping;
+    if running {
+        walk.clock += dt / settings.period.max(1e-3);
+        if walk.clock >= 1.0 {
+            walk.clock -= 1.0;
+            // The cycle boundary is the one moment both legs are planted.
+            if walk.stopping {
+                walk.stopping = false;
+                walk.clock = 0.0;
+            }
+        }
+    }
+
+    let mut report = [Report::default(); 2];
+    for (index, leg) in walk.legs.iter_mut().enumerate() {
+        report[index] = drive(walk.clock, walk.direction, leg, settings);
+    }
+
+    if walk.elapsed >= walk.last_log + settings.log_interval {
+        log_frame(walk, &report, held);
+        walk.last_log = walk.elapsed;
+    }
+}
+
+/// A leg's position in the cycle: `clock` plus its offset, wrapped into `[0, 1)`.
+fn leg_phase(clock: f32, offset: f32) -> f32 {
+    (clock + offset).rem_euclid(1.0)
+}
+
+/// True while the leg is planted.
+fn is_stance(phase: f32, duty: f32) -> bool {
+    phase < duty
+}
+
+/// How far through its swing the leg is, `0..1`.
+fn swing_progress(phase: f32, duty: f32) -> f32 {
+    ((phase - duty) / (1.0 - duty)).clamp(0.0, 1.0)
+}
+
+/// What one leg did this frame, for the log line.
+#[derive(Clone, Copy, Debug, Default)]
+struct Report {
+    stance: bool,
+    foot: Vec2,
+    target: Vec2,
+    error: f32,
+    phase: f32,
+}
+
+/// Moves one leg: pick the target for its phase, solve the IK, drive both joints.
+fn drive(clock: f32, direction: f32, leg: &mut Leg, settings: &config::Gait) -> Report {
+    let duty = settings.duty;
+    let phase = leg_phase(clock, leg.offset);
+    let stance = is_stance(phase, duty);
+
+    if stance && !leg.stance {
+        // The swing just planted.
+        leg.plant = leg.to;
+    } else if !stance && leg.stance {
+        // The stance just lifted: the next plant is half a stride ahead of where the hip is now.
+        leg.from = leg.plant;
+        let hip = gait::hip_point(leg.assembly).unwrap_or(leg.plant);
+        let x = hip.x + direction * settings.stride * 0.5;
+        let ground = gait::ground_under(x);
+        leg.to = Vec2 {
+            x,
+            y: if ground.is_finite() {
+                ground
+            } else {
+                leg.plant.y
+            },
+        };
+    }
+    leg.stance = stance;
+
+    let target = if stance {
+        leg.plant
+    } else {
+        let progress = swing_progress(phase, duty);
+        let mut point = gait::lerp(leg.from, leg.to, progress);
+        point.y -= settings.lift * (PI * progress).sin();
+        point
+    };
+
+    let mut report = Report {
+        stance,
+        target,
+        phase,
+        ..Report::default()
+    };
+
+    if settings.strut_hz > 0.0 {
+        gait::set_strut_frequency(leg.assembly.hip_strut, settings.strut_hz);
+        gait::set_strut_frequency(leg.assembly.knee_strut, settings.strut_hz);
+    }
+    gait::servo(leg.assembly.hip_strut);
+    gait::servo(leg.assembly.knee_strut);
+
+    let Some(pose) = gait::ik_pose(leg.assembly, leg.ik) else {
+        return report;
+    };
+    let Some((a1, a2)) = gait::solve_ik(
+        pose.hip,
+        target,
+        leg.ik.l1,
+        leg.ik.l2,
+        leg.ik.theta0,
+        leg.ik.phi0,
+        pose.a1,
+    ) else {
+        return report;
+    };
+
+    let thigh = gait::wrap_angle(a1 - pose.a1);
+    let calf = gait::wrap_angle(a2 - pose.a2);
+    let torque = gait::leg_torque(leg.assembly.thigh) * settings.torque_scale;
+    gait::servo_joint(leg.assembly.hip, thigh, torque);
+    gait::servo_joint(leg.assembly.knee, calf - thigh, torque);
+
+    report.foot = gait::controlled_foot(leg.ik, pose.hip, a1, a2);
+    report.error = gait::distance(report.foot, target);
+
+    report
+}
+
+/// Builds the two legs (nothing is measured yet).
+fn arm(creature: usize) -> Option<Walk> {
+    let assemblies = pick_legs(creature);
+    if assemblies.len() < 2 {
+        complaint("the trot needs two legs at different x; this walker has fewer");
+        return None;
+    }
+
+    // A placeholder model; `take_models` replaces it once the joints have settled.
+    let empty = Ik {
+        hip_shift: Vec2 { x: 0.0, y: 0.0 },
+        l1: 1.0,
+        l2: 1.0,
+        theta0: 0.0,
+        phi0: 0.0,
+        start: Vec2 { x: 0.0, y: 0.0 },
+        target: Vec2 { x: 0.0, y: 0.0 },
+    };
+    let legs = [assemblies[0], assemblies[1]].map(|assembly| Leg {
+        assembly,
+        ik: empty,
+        plant: Vec2 { x: 0.0, y: 0.0 },
+        from: Vec2 { x: 0.0, y: 0.0 },
+        to: Vec2 { x: 0.0, y: 0.0 },
+        offset: 0.0,
+        stance: true,
+    });
+
+    Some(Walk {
+        creature,
+        legs,
+        clock: 0.0,
+        direction: 1.0,
+        stopping: false,
+        settle: 0.0,
+        armed: false,
+        elapsed: 0.0,
+        last_log: 0.0,
+        hull_start: Vec2 { x: 0.0, y: 0.0 },
+    })
+}
+
+/// Measures both legs and pins their feet where they already are.
+fn take_models(walk: &mut Walk) -> bool {
+    let Some(hull) = crate::battle::creature_world_point(walk.creature) else {
+        complaint("the trot could not read the hull position");
+        return false;
+    };
+    walk.hull_start = Vec2 {
+        x: hull.x,
+        y: hull.y,
+    };
+
+    let mut seen = Vec::new();
+    for (index, leg) in walk.legs.iter_mut().enumerate() {
+        let Some(ik) = gait::ik_model(leg.assembly) else {
+            complaint("the trot could not measure a leg (pins or angles unreadable)");
+            return false;
+        };
+        leg.offset = if index == 0 { 0.0 } else { REAR_OFFSET };
+        leg.ik = ik;
+        leg.plant = ik.start;
+        leg.from = ik.start;
+        leg.to = ik.start;
+        leg.stance = true;
+        seen.push((index, ik.start.x, ik.start.y, ik.l1, ik.l2));
+    }
+
+    for (index, x, y, l1, l2) in seen {
+        log::info!(
+            "hf_walkers: trot leg {index} planted at ({x:.1}, {y:.1}), thigh {l1:.1} + calf {l2:.1} units"
+        );
+    }
+
+    true
+}
+
+/// The two legs furthest apart along x, one per distinct hip position.
+fn pick_legs(creature: usize) -> Vec<Assembly> {
+    let mut all = gait::assemblies(creature);
+    // The cloned pair sits on the same hip; only one of those is a walking leg for this stage.
+    all.retain(|assembly| gait::hip_point(*assembly).is_some());
+    all.sort_by(|a, b| {
+        let ax = gait::hip_point(*a).map_or(0.0, |point| point.x);
+        let bx = gait::hip_point(*b).map_or(0.0, |point| point.x);
+        ax.total_cmp(&bx)
+    });
+
+    let mut picked: Vec<Assembly> = Vec::new();
+    for assembly in all {
+        let x = gait::hip_point(assembly).map_or(0.0, |point| point.x);
+        if picked
+            .iter()
+            .any(|other| (gait::hip_point(*other).map_or(0.0, |p| p.x) - x).abs() < 1.0)
+        {
+            continue;
+        }
+        picked.push(assembly);
+    }
+
+    if picked.len() >= 2 {
+        vec![picked[0], picked[picked.len() - 1]]
+    } else {
+        picked
+    }
+}
+
+/// `Some(+1)` while the right key is held, `Some(-1)` for the left, `None` when neither (or both).
+fn key_direction(settings: &config::Gait) -> Option<f32> {
+    let left = key_down(vk(settings.left_key.trim()));
+    let right = key_down(vk(settings.right_key.trim()));
+
+    match (left, right) {
+        (true, false) => Some(-1.0),
+        (false, true) => Some(1.0),
+        _ => None,
+    }
+}
+
+/// A key name to a virtual-key code: a single letter or digit, or `LEFT`/`RIGHT`/`UP`/`DOWN`.
+fn vk(name: &str) -> i32 {
+    let upper = name.to_ascii_uppercase();
+    match upper.as_str() {
+        "" => 0,
+        "LEFT" => 0x25,
+        "UP" => 0x26,
+        "RIGHT" => 0x27,
+        "DOWN" => 0x28,
+        _ => {
+            let mut chars = upper.chars();
+            match (chars.next(), chars.next()) {
+                (Some(character), None) if character.is_ascii_alphanumeric() => character as i32,
+                _ => 0,
+            }
+        }
+    }
+}
+
+fn key_down(vk: i32) -> bool {
+    if vk == 0 {
+        return false;
+    }
+
+    // SAFETY: reading a key state has no preconditions.
+    let state = unsafe { GetAsyncKeyState(vk) };
+    (state as u16 & 0x8000) != 0
+}
+
+/// One line per interval: both legs, the hull and the ground under it.
+fn log_frame(walk: &Walk, report: &[Report; 2], held: Option<f32>) {
+    let hull = crate::battle::creature_world_point(walk.creature);
+    let (hull_x, hull_y) = hull.map_or((f32::NAN, f32::NAN), |point| (point.x, point.y));
+    let ground = crate::gait::ground_under(hull_x);
+    let moved = hull_x - walk.hull_start.x;
+    let state = if held.is_some() {
+        "walking"
+    } else if walk.stopping {
+        "stopping"
+    } else {
+        "standing"
+    };
+
+    let mut line = format!(
+        "hf_walkers: trot {:.1} s {state} dir {:+.0}:",
+        walk.elapsed, walk.direction
+    );
+    for (index, leg) in report.iter().enumerate() {
+        let what = if leg.stance {
+            "stance".to_owned()
+        } else {
+            format!("swing {:.2}", leg.phase)
+        };
+        line.push_str(&format!(
+            " | {index} {what} foot ({:.1}, {:.1}) -> ({:.1}, {:.1}) err {:.2}",
+            leg.foot.x, leg.foot.y, leg.target.x, leg.target.y, leg.error
+        ));
+    }
+    line.push_str(&format!(
+        " | hull ({hull_x:.1}, {hull_y:.1}) ground {ground:.1} moved {moved:.1}"
+    ));
+
+    log::info!("{line}");
+}
+
+/// The one-time setup line.
+fn log_setup(walk: &Walk, settings: &config::Gait) {
+    let hull = crate::battle::creature_world_point(walk.creature);
+    log::info!(
+        "hf_walkers: trot armed on {:#x}: stride {:.1}, period {:.1} s, duty {:.2}, lift {:.1}, \
+         keys {}/{} (vk {}/{})",
+        walk.creature,
+        settings.stride,
+        settings.period,
+        settings.duty,
+        settings.lift,
+        settings.left_key,
+        settings.right_key,
+        vk(settings.left_key.trim()),
+        vk(settings.right_key.trim()),
+    );
+    if let Some(hull) = hull {
+        log::info!(
+            "hf_walkers: trot hull starts at ({:.1}, {:.1})",
+            hull.x,
+            hull.y
+        );
+    }
+}
+
+/// Logs a setup problem once per distinct message.
+fn complaint(message: &'static str) {
+    let mut last = LAST_COMPLAINT
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    if last.as_deref() != Some(message) {
+        log::warn!("hf_walkers: trot: {message}");
+        *last = Some(message);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_two_legs_are_half_a_cycle_apart() {
+        for clock in [0.0_f32, 0.1, 0.4, 0.55, 0.9] {
+            let first = leg_phase(clock, 0.0);
+            let second = leg_phase(clock, REAR_OFFSET);
+            let difference = (second - first).rem_euclid(1.0);
+            assert!((difference - 0.5).abs() < 1e-6, "{clock}: {difference}");
+        }
+    }
+
+    #[test]
+    fn the_cycle_boundary_has_both_legs_planted() {
+        // The stop point is clock 0: the leading leg has just planted, and the other is still in
+        // its stance because the duty is above half.
+        let duty = 0.55;
+        assert!(is_stance(leg_phase(0.0, 0.0), duty));
+        assert!(is_stance(leg_phase(0.0, REAR_OFFSET), duty));
+
+        // And exactly one leg swings in the middle of the cycle.
+        assert!(!is_stance(leg_phase(0.25, REAR_OFFSET), duty));
+        assert!(is_stance(leg_phase(0.25, 0.0), duty));
+    }
+
+    #[test]
+    fn a_swing_runs_from_zero_to_one() {
+        let duty = 0.5;
+        assert!((swing_progress(0.5, duty) - 0.0).abs() < 1e-6);
+        assert!((swing_progress(0.75, duty) - 0.5).abs() < 1e-6);
+        assert!((swing_progress(1.0, duty) - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn key_names_map_to_virtual_keys() {
+        assert_eq!(vk("a"), 0x41);
+        assert_eq!(vk("D"), 0x44);
+        assert_eq!(vk("7"), 0x37);
+        assert_eq!(vk("left"), 0x25);
+        assert_eq!(vk("RIGHT"), 0x27);
+        assert_eq!(vk(""), 0, "no key");
+        assert_eq!(vk("ab"), 0, "only single characters");
+        assert_eq!(vk("Shift"), 0, "named keys outside the list");
+    }
+}

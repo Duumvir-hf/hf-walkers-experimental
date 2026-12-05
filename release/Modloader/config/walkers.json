@@ -28,6 +28,18 @@
     "strut_hz": 1.0,
     "log_interval": 0.5
   },
+  "gait": {
+    "enabled": false,
+    "left_key": "A",
+    "right_key": "D",
+    "stride": 24.0,
+    "period": 1.2,
+    "duty": 0.55,
+    "lift": 10.0,
+    "torque_scale": 4.0,
+    "strut_hz": 1.0,
+    "log_interval": 0.5
+  },
   "legs": {
     "MDL_LEG_WALKER_FAST": {
       "top_speed_kmh": 70.0,

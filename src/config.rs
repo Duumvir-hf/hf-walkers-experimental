@@ -31,6 +31,18 @@
 //!     "strut_hz": 1.0,
 //!     "log_interval": 0.5
 //!   },
+//!   "gait": {
+//!     "enabled": false,
+//!     "left_key": "A",
+//!     "right_key": "D",
+//!     "stride": 24.0,
+//!     "period": 1.2,
+//!     "duty": 0.55,
+//!     "lift": 10.0,
+//!     "torque_scale": 4.0,
+//!     "strut_hz": 1.0,
+//!     "log_interval": 0.5
+//!   },
 //!   "legs": {
 //!     "MDL_LEG_WALKER_FAST": {
 //!       "dependency": {
@@ -53,6 +65,14 @@
 //!   multiple of the leg's own `m_mdl_leg_force`, `strut_hz` the strut spring frequency while the
 //!   leg moves (`0` leaves vanilla's) and `log_interval` the delay between sample lines.
 //!   A disabled probe installs no hook at all.
+//!
+//! * `gait` is the near-pair trot: two legs half a cycle apart, stance feet pinned to the ground.
+//!   `enabled` installs the physics hook (and the probe is then ignored), `left_key`/`right_key`
+//!   walk toward -x/+x while held, `stride` is how far a foot plants ahead of the hip (the body
+//!   advances one stride per cycle), `period` is one cycle in game seconds, `duty` the planted
+//!   fraction (above `0.5` the legs overlap), `lift` the swing clearance, `torque_scale` the motor
+//!   torque as a multiple of the leg's own `m_mdl_leg_force`, `strut_hz` the strut spring frequency
+//!   while walking and `log_interval` the delay between log lines.
 //!
 //! * `verbose_logging` prints one line per walker and period with its ceiling, capacity and speed.
 //! * `start_sound` is the sample a walker fleet plays when it is ordered to move; vanilla's own
@@ -163,6 +183,8 @@ pub(crate) struct Config {
     pub(crate) legs: HashMap<String, LegRule>,
     /// The single-leg lift probe (phase 4 diagnostics).
     pub(crate) lift_probe: LiftProbe,
+    /// The near-pair trot (phase 4 walking).
+    pub(crate) gait: Gait,
 }
 
 impl Default for Config {
@@ -187,6 +209,53 @@ impl Default for Config {
             capacity_exponent: 0.5,
             legs: HashMap::new(),
             lift_probe: LiftProbe::default(),
+            gait: Gait::default(),
+        }
+    }
+}
+
+/// The near-pair trot: two legs alternate stance and swing, and A/D set the direction.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct Gait {
+    /// Whether the trot runs; `false` also means the physics hook is not installed for it.
+    pub(crate) enabled: bool,
+    /// Key that walks toward -x.
+    pub(crate) left_key: String,
+    /// Key that walks toward +x.
+    pub(crate) right_key: String,
+    /// How far the foot plants ahead of the hip on each step, in game units.
+    ///
+    /// The body advances one stride per cycle while a key is held.
+    pub(crate) stride: f32,
+    /// Length of one full cycle (one stance and one swing per leg), in game seconds.
+    pub(crate) period: f32,
+    /// Fraction of the cycle a leg is planted; above 0.5 the legs overlap, so the hull is never on
+    /// one foot.
+    pub(crate) duty: f32,
+    /// How far the swing foot lifts, in game units.
+    pub(crate) lift: f32,
+    /// Motor torque as a multiple of the leg's `m_mdl_leg_force`.
+    pub(crate) torque_scale: f32,
+    /// Strut spring frequency while the trot runs, in Hz (`0` leaves the deployed value).
+    pub(crate) strut_hz: f32,
+    /// Delay between two log lines, in game seconds.
+    pub(crate) log_interval: f32,
+}
+
+impl Default for Gait {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            left_key: "A".to_owned(),
+            right_key: "D".to_owned(),
+            stride: 24.0,
+            period: 1.2,
+            duty: 0.55,
+            lift: 10.0,
+            torque_scale: 4.0,
+            strut_hz: 1.0,
+            log_interval: 0.5,
         }
     }
 }
@@ -408,6 +477,36 @@ impl Config {
                     "lift_probe.log_interval: {} is not usable",
                     self.lift_probe.log_interval
                 ));
+            }
+        }
+        if self.gait.enabled {
+            for (field, value) in [
+                ("stride", self.gait.stride),
+                ("period", self.gait.period),
+                ("torque_scale", self.gait.torque_scale),
+                ("log_interval", self.gait.log_interval),
+            ] {
+                if !value.is_finite() || value <= 0.0 {
+                    errors.push(format!("gait.{field}: {value} is not usable"));
+                }
+            }
+            if !self.gait.duty.is_finite() || self.gait.duty <= 0.0 || self.gait.duty >= 1.0 {
+                errors.push(format!(
+                    "gait.duty: {} must be a fraction of the cycle (0..1)",
+                    self.gait.duty
+                ));
+            }
+            if !self.gait.lift.is_finite() || self.gait.lift < 0.0 {
+                errors.push(format!("gait.lift: {} is not usable", self.gait.lift));
+            }
+            if !self.gait.strut_hz.is_finite() || self.gait.strut_hz < 0.0 {
+                errors.push(format!(
+                    "gait.strut_hz: {} is not usable",
+                    self.gait.strut_hz
+                ));
+            }
+            if self.gait.left_key.trim().is_empty() || self.gait.right_key.trim().is_empty() {
+                errors.push("gait: left_key and right_key must name a key".to_owned());
             }
         }
 
