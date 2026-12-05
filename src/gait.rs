@@ -107,9 +107,12 @@ struct Sample {
     strut_hz: f32,
 }
 
-/// Where a run is in its up-hold-down cycle.
+/// Where a run is in its settle, up, hold, down cycle.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Phase {
+    /// The ship has just spawned and the joints are still settling onto their limits; the motor is
+    /// off and the start angle is taken when this ends.
+    Settle,
     /// The hip is being driven toward the lifted angle.
     Lift,
     /// The motor is off and the leg is held at the top.
@@ -121,12 +124,49 @@ enum Phase {
 impl Phase {
     fn name(self) -> &'static str {
         match self {
+            Self::Settle => "settling",
             Self::Lift => "lifting",
             Self::Hold => "holding",
             Self::Lower => "lowering",
         }
     }
 }
+
+/// What ended a run, for the summary line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Outcome {
+    /// Up to the target and back to the start.
+    RoundTrip,
+    /// The lift did not reach the target before its stall guard.
+    LiftTimeout,
+    /// The leg came down but stopped at a joint limit instead of the start angle.
+    LimitStop,
+    /// The lowering did not get back before its stall guard.
+    LowerTimeout,
+}
+
+impl Outcome {
+    fn text(self) -> &'static str {
+        match self {
+            Self::RoundTrip => "up and back down",
+            Self::LiftTimeout => "did not reach the top",
+            Self::LimitStop => "came down onto a joint limit",
+            Self::LowerTimeout => "did not come all the way down",
+        }
+    }
+}
+
+/// How long after a spawn the start angle is taken, so the joints have settled onto their limits.
+const SETTLE_SECONDS: f32 = 0.5;
+/// A joint that moves less than this in `STALL_SECONDS` counts as stalled (against a limit or a
+/// blocked leg), which ends a stroke instead of waiting for its guard.
+const STALL_RADIANS: f32 = 0.002;
+const STALL_SECONDS: f32 = 0.4;
+/// How close to the target (and to the start) a stroke counts as arrived, in radians.
+///
+/// A motor reaches its target asymptotically; the probe also has to accept a leg that ends a
+/// millimetre short of where it began.
+const REACH_RADIANS: f32 = 0.02;
 
 /// The live probe: one leg, one run, one log line per interval.
 #[derive(Clone, Copy, Debug)]
@@ -143,6 +183,8 @@ struct Probe {
     phase_elapsed: f32,
     elapsed: f32,
     last_log: f32,
+    last_angle: f32,
+    stalled: f32,
     max_clearance: f32,
     hull_start: f32,
     strut_hz: f32,
@@ -195,6 +237,13 @@ fn tick() {
             // The ship has to still be the player's standing walker; anything else (battle over,
             // gear up, a new ship) ends the run without touching a stale joint.
             if last_player_walker() != Some(probe.creature) {
+                if !probe.finished {
+                    log::info!(
+                        "hf_walkers: lift probe stopped: {:#x} is no longer the player's standing \
+                         walker",
+                        probe.creature
+                    );
+                }
                 *run = None;
             } else if !probe.finished {
                 advance(probe, &config.lift_probe, dt);
@@ -286,10 +335,12 @@ fn arm(config: &'static config::Config) -> Option<Probe> {
         direction,
         target,
         speed,
-        phase: Phase::Lift,
+        phase: Phase::Settle,
         phase_elapsed: 0.0,
         elapsed: 0.0,
         last_log: 0.0,
+        last_angle: angle,
+        stalled: 0.0,
         max_clearance: f32::NEG_INFINITY,
         hull_start: hull,
         strut_hz,
@@ -311,22 +362,51 @@ fn advance(probe: &mut Probe, settings: &config::LiftProbe, dt: f32) {
     servo(assembly.knee_strut);
 
     let angle = joint_angle(assembly.hip);
-    // Travel is measured from where the leg started, in the lifted direction.
-    probe.travelled = (angle - probe.start_angle) * probe.direction;
+    // A leg that stops moving is at a limit or blocked: end the stroke instead of waiting for the
+    // guard, which is what a leg that starts outside its limit range needs when it comes back down.
+    if (angle - probe.last_angle).abs() < STALL_RADIANS {
+        probe.stalled += dt;
+    } else {
+        probe.stalled = 0.0;
+    }
+    probe.last_angle = angle;
 
     probe.phase_elapsed += dt;
+    probe.elapsed += dt;
     let torque = leg_torque(assembly.thigh) * settings.torque_scale;
-    let mut reached = true;
+    // A stroke is given twice its nominal time (plus a margin) before it counts as stuck; the
+    // nominal time is what a healthy motor needs, so a stall still ends on its own.
+    let guard = settings.seconds * 2.0 + 0.5;
+
+    probe.travelled = if probe.phase == Phase::Settle {
+        0.0
+    } else {
+        (angle - probe.start_angle) * probe.direction
+    };
 
     match probe.phase {
+        Phase::Settle => {
+            set_motor(assembly.hip, 0.0, 0.0);
+            if probe.phase_elapsed >= SETTLE_SECONDS {
+                probe.start_angle = angle;
+                probe.travelled = 0.0;
+                probe.phase = Phase::Lift;
+                probe.phase_elapsed = 0.0;
+                probe.stalled = 0.0;
+                log::info!(
+                    "hf_walkers: lift probe settled: start angle {angle:.3} rad ({:.1} deg)",
+                    angle.to_degrees()
+                );
+            }
+        }
         Phase::Lift => {
-            if probe.travelled >= probe.target {
+            if probe.travelled >= probe.target - REACH_RADIANS {
+                set_motor(assembly.hip, 0.0, 0.0);
                 probe.phase = Phase::Hold;
                 probe.phase_elapsed = 0.0;
-                set_motor(assembly.hip, 0.0, 0.0);
-            } else if probe.phase_elapsed >= settings.seconds {
-                reached = false;
-                finish(probe, &sample(probe), reached);
+                probe.stalled = 0.0;
+            } else if probe.phase_elapsed >= guard || probe.stalled >= STALL_SECONDS {
+                finish(probe, &sample(probe), Outcome::LiftTimeout);
                 return;
             } else {
                 set_motor(assembly.hip, probe.direction * probe.speed, torque);
@@ -337,24 +417,27 @@ fn advance(probe: &mut Probe, settings: &config::LiftProbe, dt: f32) {
             if probe.phase_elapsed >= settings.hold_seconds {
                 probe.phase = Phase::Lower;
                 probe.phase_elapsed = 0.0;
+                probe.stalled = 0.0;
             }
         }
         Phase::Lower => {
-            if probe.travelled <= 0.01 {
+            if probe.travelled <= REACH_RADIANS {
                 probe.travelled = 0.0;
-                finish(probe, &sample(probe), reached);
+                finish(probe, &sample(probe), Outcome::RoundTrip);
                 return;
             }
-            if probe.phase_elapsed >= settings.seconds {
-                reached = false;
-                finish(probe, &sample(probe), reached);
+            if probe.stalled >= STALL_SECONDS {
+                finish(probe, &sample(probe), Outcome::LimitStop);
+                return;
+            }
+            if probe.phase_elapsed >= guard {
+                finish(probe, &sample(probe), Outcome::LowerTimeout);
                 return;
             }
             set_motor(assembly.hip, -probe.direction * probe.speed, torque);
         }
     }
 
-    probe.elapsed += dt;
     let sample = sample(probe);
     probe.max_clearance = probe.max_clearance.max(sample.clearance);
 
@@ -365,7 +448,7 @@ fn advance(probe: &mut Probe, settings: &config::LiftProbe, dt: f32) {
 }
 
 /// The probe's final state: motor off, strut restored and one summary line.
-fn finish(probe: &mut Probe, sample: &Sample, reached: bool) {
+fn finish(probe: &mut Probe, sample: &Sample, outcome: Outcome) {
     set_motor(probe.assembly.hip, 0.0, 0.0);
     // Give the strut back the stiffness the vanilla deployed pose had.
     if probe.strut_hz > 0.0 {
@@ -378,11 +461,7 @@ fn finish(probe: &mut Probe, sample: &Sample, reached: bool) {
          ({degrees:.1} deg), travelled {travelled:.1} of {target:.1} deg, max foot clearance \
          {clearance:.2}, hull {hull_start:.1} -> {hull_end:.1}, hip strut {strut:.2} at {strut_hz:.2} Hz",
         elapsed = probe.elapsed,
-        outcome = if reached {
-            "up and back down"
-        } else {
-            "stopped before the target"
-        },
+        outcome = outcome.text(),
         hip = sample.hip,
         degrees = sample.hip.to_degrees(),
         travelled = probe.travelled.to_degrees(),
@@ -432,7 +511,7 @@ fn log_sample(probe: &Probe, sample: &Sample) {
     let motor = match probe.phase {
         Phase::Lift => probe.direction * probe.speed,
         Phase::Lower => -probe.direction * probe.speed,
-        Phase::Hold => 0.0,
+        Phase::Settle | Phase::Hold => 0.0,
     };
 
     log::info!(
@@ -794,6 +873,27 @@ mod tests {
         // Vanilla retract with cw clear is the negative motor speed, with cw set the positive one.
         assert_eq!(lift_direction(0), -1.0);
         assert_eq!(lift_direction(1), 1.0);
+    }
+
+    #[test]
+    fn a_probe_runs_settle_lift_hold_lower() {
+        assert_eq!(Phase::Settle.name(), "settling");
+        assert_eq!(Phase::Lift.name(), "lifting");
+        assert_eq!(Phase::Hold.name(), "holding");
+        assert_eq!(Phase::Lower.name(), "lowering");
+        assert_eq!(Outcome::RoundTrip.text(), "up and back down");
+        assert!(SETTLE_SECONDS > 0.0);
+    }
+
+    #[test]
+    fn the_reach_tolerance_is_about_one_degree() {
+        // The motor approaches its target asymptotically; a stroke that ends a degree short has
+        // arrived.
+        let degrees = REACH_RADIANS.to_degrees();
+        assert!((0.5..=1.5).contains(&degrees), "{degrees} deg");
+        // The stall test has to be finer than the reach tolerance, or it would fire on arrival.
+        assert!(STALL_RADIANS < REACH_RADIANS);
+        assert!(STALL_SECONDS > 0.0);
     }
 
     #[test]
