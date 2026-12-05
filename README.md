@@ -278,6 +278,17 @@ fleet and they do not stop the ground spawn.
 
 The key only changes how the mod *reads* the design; the parts themselves stay ordinary engines.
 
+## Lift probe (diagnostic)
+
+`lift_probe` drives **one** hip motor once per battle and logs what the leg does.
+It exists to measure the phase-4 gait, so it ships disabled.
+`leg` picks the assembly, `lift_degrees` how far the hip turns (a negative value lowers it),
+`motor_speed` and `torque_scale` set the motor, `seconds` is the run's time budget and
+`log_interval` the sample spacing.
+Each sample reports the hip and knee angle, the foot and hull heights and the terrain under the foot.
+The lines start with `hf_walkers: lift probe`, and nothing else is touched: the hull is never moved
+and no other joint is driven.
+
 ## Not in this build
 
 * Battle mobility: a walker stands where it spawned.

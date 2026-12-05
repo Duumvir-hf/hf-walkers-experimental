@@ -19,6 +19,15 @@
 //!   "mixed_fleet_warning": "MIXED ALTITUDE FLEET IMMOBILE - PLEASE SPLIT FLEET",
 //!   "mass_per_leg_force": 10.0,
 //!   "capacity_exponent": 0.5,
+//!   "lift_probe": {
+//!     "enabled": false,
+//!     "leg": 0,
+//!     "lift_degrees": 25.0,
+//!     "motor_speed": 0.5,
+//!     "torque_scale": 4.0,
+//!     "seconds": 3.0,
+//!     "log_interval": 0.25
+//!   },
 //!   "legs": {
 //!     "MDL_LEG_WALKER_FAST": {
 //!       "dependency": {
@@ -31,6 +40,14 @@
 //!   }
 //! }
 //! ```
+//!
+//! * `lift_probe` is the phase-4 single-leg lift diagnostic.
+//!   `enabled` installs a physics-frame hook that drives one hip motor and logs the pose;
+//!   `leg` picks the assembly (zero-based, the ship's own part order), `lift_degrees` how far the
+//!   hip turns (negative lowers it), `motor_speed` the motor speed, `torque_scale` the torque as a
+//!   multiple of the leg's own `m_mdl_leg_force`, `seconds` how long a run may take and
+//!   `log_interval` the delay between sample lines.
+//!   A disabled probe installs no hook at all.
 //!
 //! * `verbose_logging` prints one line per walker and period with its ceiling, capacity and speed.
 //! * `start_sound` is the sample a walker fleet plays when it is ordered to move; vanilla's own
@@ -139,6 +156,8 @@ pub(crate) struct Config {
     pub(crate) capacity_exponent: f32,
     /// The walker legs, keyed by part name.
     pub(crate) legs: HashMap<String, LegRule>,
+    /// The single-leg lift probe (phase 4 diagnostics).
+    pub(crate) lift_probe: LiftProbe,
 }
 
 impl Default for Config {
@@ -162,6 +181,43 @@ impl Default for Config {
             mass_per_leg_force: 5000.0,
             capacity_exponent: 0.5,
             legs: HashMap::new(),
+            lift_probe: LiftProbe::default(),
+        }
+    }
+}
+
+/// The single-leg lift probe: one hip, one run, one log line per interval.
+///
+/// It is a diagnostic, so it ships disabled and does nothing until a tester turns it on.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct LiftProbe {
+    /// Whether the probe runs at all; `false` also means the physics hook is not installed.
+    pub(crate) enabled: bool,
+    /// Which leg assembly to lift, counted from zero in the ship's own part order.
+    pub(crate) leg: u32,
+    /// How far to lift the hip, in degrees; a negative value lowers the leg instead.
+    pub(crate) lift_degrees: f32,
+    /// Motor speed in radians per second.
+    pub(crate) motor_speed: f32,
+    /// Motor torque as a multiple of the leg's `m_mdl_leg_force`.
+    pub(crate) torque_scale: f32,
+    /// How long the run may take before it stops and reports, in game seconds.
+    pub(crate) seconds: f32,
+    /// Delay between two sample lines, in game seconds.
+    pub(crate) log_interval: f32,
+}
+
+impl Default for LiftProbe {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            leg: 0,
+            lift_degrees: 25.0,
+            motor_speed: 0.5,
+            torque_scale: 4.0,
+            seconds: 3.0,
+            log_interval: 0.25,
         }
     }
 }
@@ -281,6 +337,38 @@ impl Config {
                 "walk_cycle_volume: {} is not usable",
                 self.walk_cycle_volume
             ));
+        }
+        if self.lift_probe.enabled {
+            if !self.lift_probe.lift_degrees.is_finite() {
+                errors.push(format!(
+                    "lift_probe.lift_degrees: {} is not usable",
+                    self.lift_probe.lift_degrees
+                ));
+            }
+            if !self.lift_probe.motor_speed.is_finite() || self.lift_probe.motor_speed <= 0.0 {
+                errors.push(format!(
+                    "lift_probe.motor_speed: {} is not usable",
+                    self.lift_probe.motor_speed
+                ));
+            }
+            if !self.lift_probe.torque_scale.is_finite() || self.lift_probe.torque_scale <= 0.0 {
+                errors.push(format!(
+                    "lift_probe.torque_scale: {} is not usable",
+                    self.lift_probe.torque_scale
+                ));
+            }
+            if !self.lift_probe.seconds.is_finite() || self.lift_probe.seconds <= 0.0 {
+                errors.push(format!(
+                    "lift_probe.seconds: {} is not usable",
+                    self.lift_probe.seconds
+                ));
+            }
+            if !self.lift_probe.log_interval.is_finite() || self.lift_probe.log_interval <= 0.0 {
+                errors.push(format!(
+                    "lift_probe.log_interval: {} is not usable",
+                    self.lift_probe.log_interval
+                ));
+            }
         }
 
         let mut battle_engines = Vec::with_capacity(self.battle_engines.len());
@@ -412,6 +500,55 @@ mod tests {
 
         let config: Config = serde_json::from_str(r#"{"fuel_burn": false}"#).unwrap();
         assert!(!config.fuel_burn);
+    }
+
+    #[test]
+    fn the_lift_probe_ships_disabled_and_lifts_a_quarter_turn() {
+        let probe = Config::default().lift_probe;
+
+        assert!(!probe.enabled);
+        assert_eq!(probe.leg, 0);
+        assert_eq!(probe.lift_degrees, 25.0);
+        assert_eq!(probe.motor_speed, 0.5);
+        assert_eq!(probe.torque_scale, 4.0);
+        assert_eq!(probe.seconds, 3.0);
+        assert_eq!(probe.log_interval, 0.25);
+    }
+
+    #[test]
+    fn a_lift_probe_that_cannot_run_is_rejected_only_when_enabled() {
+        for text in [
+            r#"{"lift_probe": {"enabled": true, "motor_speed": 0}}"#,
+            r#"{"lift_probe": {"enabled": true, "motor_speed": -1}}"#,
+            r#"{"lift_probe": {"enabled": true, "torque_scale": 0}}"#,
+            r#"{"lift_probe": {"enabled": true, "seconds": 0}}"#,
+            r#"{"lift_probe": {"enabled": true, "log_interval": 0}}"#,
+        ] {
+            let config: Config = serde_json::from_str(text).unwrap();
+            assert!(config.normalise().is_err(), "{text} must be rejected");
+        }
+
+        // A number serde cannot even parse is rejected before `normalise` sees it.
+        assert!(serde_json::from_str::<Config>(
+            r#"{"lift_probe": {"enabled": true, "lift_degrees": 1e400}}"#
+        )
+        .is_err());
+
+        // The same numbers are inert while the probe is off, so a disabled block never vetoes a run.
+        let off: Config = serde_json::from_str(
+            r#"{"lift_probe": {"enabled": false, "motor_speed": 0, "seconds": 0}}"#,
+        )
+        .unwrap();
+        assert!(off.normalise().is_ok());
+    }
+
+    #[test]
+    fn a_negative_lift_is_allowed() {
+        let config: Config =
+            serde_json::from_str(r#"{"lift_probe": {"enabled": true, "lift_degrees": -30}}"#)
+                .unwrap();
+        let config = config.normalise().unwrap();
+        assert_eq!(config.lift_probe.lift_degrees, -30.0);
     }
 
     #[test]

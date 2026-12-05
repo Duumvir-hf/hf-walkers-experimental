@@ -1,7 +1,8 @@
 # Phase 4: a 3D-looking, leg-driven gait (design draft)
 
-Status: design discussion, 2026-12-05.
-Nothing here is implemented; the active build is phase 1 only (ground spawn).
+Status: design discussion, 2026-12-05; the lift probe (staged plan item 3) is built and awaiting its
+play check.
+The active release is phase 1 only (ground spawn).
 This page is the authority for the phase-4 design until code exists.
 
 ## The brief
@@ -104,6 +105,58 @@ If the editor refuses the second leg, add a mount block: clone the ferma, give i
 second 274/282 slot pair at a small offset), and let each pin take one leg.
 This is `parts.seria` authoring, not code.
 
+### What the data says (2026-12-05)
+
+**The rig is legal at the data level, and the engine does not care how many legs share a block.**
+Three facts settle it:
+
+* Mounting is **pin pairing, not a slot index**.
+  `Body_LinkAdjacentParts` (`0x140053110`) walks the two bodies' pin vectors (`Body + 0x350`), skips
+  pins that are already paired, and pairs one pin of each body when their mount masks intersect,
+  their connector flags at `+0x84`/`+0x85` are complementary, and the two pin positions are less
+  than one unit apart (it then calls `Body_TryPairWith`).
+* A leg's hip pin is type **274** (`0x112`, the slot in its own prototype at `(0, -5.714)`), and the
+  only pin on a ferma block whose mask intersects it is the block's **master pin**, type **2003**
+  (`0x7DF`, emitted at the block's origin by `Editor_GenerateSlots` `0x14020c010` for the block
+  categories).
+  The block's border plugs (5) and cell pins (`1609`) do not intersect `274`, so the leg can only
+  bind to that one point.
+* In a **saved** design only the leg side records the pair (`Slot.m_block.id` = the ferma body,
+  `m_bind = 274`); the block's master pin is written with no `m_block.id` at all
+  (`Ships\walkersmall.seria`).
+  Nothing is consumed on the block side, so a second leg's pin has the same free target.
+
+So two legs both snap onto the block's single master pin, i.e. they end up **coincident**, which is
+exactly what the rig wants, and their joints are ordinary revolute + strut sets.
+The editor behaviour is still the thing to confirm by hand; the data only says it has no reason to
+refuse.
+
+**The offline half of the experiment is done**: `Ships\walkersmall2.seria` is `walkersmall` with the
+left leg assembly duplicated (two Bodies, four Joints) onto the same ferma block
+(`4000037892955798208`).
+Its saved joint list on that block is
+
+```text
+revolute  ferma -> thigh A   shiftB (0, -5.714)   ref +1.5708  max 1.57079
+strut     ferma -> thigh A   shiftA (3.571, -16.843)  shiftB (0, 6.788)   length 23.28
+revolute  ferma -> thigh B   (identical to A)
+strut     ferma -> thigh B   (identical to A)
+revolute  thigh A -> calf A  ref -1.5708  min -1.58249
+strut     thigh A -> calf A  length 23.36
+revolute  thigh B -> calf B  (identical to A)
+strut     thigh B -> calf B  (identical to A)
+```
+
+i.e. two full four-joint sets on one block, with the two assemblies at identical positions.
+The file parses as 6 leg parts and 14 joints, and `walkersmall` itself is untouched.
+Loading it in a battle is the in-game half of the experiment; the mod's leg walk already counts all
+six parts.
+
+The editor test is still worth 30 seconds: drop a second leg on a leg-carrying ferma, save, and look
+for the second revolute + strut pair in the design.
+If the editor instead attaches the leg to the *first leg* (mask `282` intersects `274`) or refuses
+the drop, the fallback is the two-pin mount block above.
+
 The duplicate legs should be **designated manually**, because the engine cannot classify a leg
 reliably once legs may have a different number of joints (a two-joint Г leg, a three-joint leg with a
 claw) and because both copies use the same prototypes.
@@ -161,6 +214,44 @@ Gates, as before: player ship only (`+0xbd4 == 0`), gear aggregate `+0xb48 == 3`
 Toggling the gear hands the legs back to the game's state machine and stops the gait.
 AI walkers stay vanilla.
 
+## The lift probe (built 2026-12-05, `src/gait.rs`)
+
+The first code of phase 4 drives **one** hip and nothing else.
+It is a diagnostic, so it is inert until `walkers.json` has `lift_probe.enabled: true`; a disabled
+probe does not even install its hook.
+
+* **Hook:** `SomethingPhysicTask` (`0x140286380`), the eight-byte argument-save pair at
+  `0x14028639b` (`MOV [RAX+0x10],RBX`; `MOV [RAX+0x18],RBP`, continuation `0x1402863a3`).
+  That is right before `b2World_Step`, so a motor written there is solved in the same frame.
+  `RSP` is `0 mod 16` at the site, so the trampoline adds no padding.
+  The instruction at `0x140286394` is RIP-relative and stays untouched.
+* **Leg picking:** a leg part is a thigh when its revolute's B side is the part and its A side is
+  *not* a leg; the knee is the revolute whose A side is that thigh. So a two- or three-part chain
+  works without any tagging, which is the same rule the designation UI will use.
+* **Drive:** `Joint_SetMotor(hip, direction * motor_speed, m_mdl_leg_force * torque_scale)` toward
+  the **retract** limit (the direction the gear state machine retracts with, `m_cw`-dependent), which
+  is the direction that lifts the foot.
+  No limit is rewritten: the deployed pose sits on the deployed limit and the retract limit is
+  1.57 rad away.
+* **Struts:** `Link_UpdateDistance` (`Joint_UpdateLength`) on the hip and knee struts every frame, so
+  the 10 Hz springs follow the current anchor distance instead of holding the deployed pose.
+* **Log:** `hf_walkers: lift probe <t> s: hip <rad> (<deg>, moved <deg>), knee <rad> (<deg>),
+  foot <y>, ground <y>, clearance <y>, hull <y>, strut <len>, motor <speed>` every `log_interval`,
+  plus one setup line and one summary (`travelled <deg> of <target>`, max clearance, hull delta).
+  Clearance is `ground - foot` with y growing downwards.
+* **Gates:** the player's own walker (`+0xbd4 == 0`), gear deployed (`+0xb48 == 3`), the newest
+  creature this hook settled; a new battle or a gear toggle ends the run without touching a stale
+  joint.
+* **Config:** `enabled`, `leg` (zero-based assembly index), `lift_degrees` (negative lowers),
+  `motor_speed` (rad/s), `torque_scale` (x `m_mdl_leg_force`), `seconds`, `log_interval`.
+
+What the play check has to answer:
+
+1. Does the hip angle actually travel `lift_degrees`, or does the motor stall? (Torque vs the strut.)
+2. Does the foot rise (clearance grows) by roughly `L_thigh * sin(lift)` plus the knee fold?
+3. Does the hull sag or lift while one leg is held up (the other leg holds it)?
+4. Is there any limit or joint-iterator complaint in the log?
+
 ## Damage and failure
 
 Legs are ordinary damageable parts.
@@ -213,17 +304,21 @@ Two geometric limits matter:
   used when the b2 joint is recreated) after the spawn.
 * Foot friction: the leg fixtures use the default friction (0.6 in the logs). Slip decides whether
   the gait moves the hull or just spins feet; ground contact and mass distribution will be measured.
-* Two legs at one hip: the editor's pinning behaviour is unverified (the first data experiment).
+* Two legs at one hip: the pins say yes (see *Mounting two legs per hip*), the editor drop is still
+  to be confirmed by hand.
 * Render depth: `m_z` is confirmed for background art but not yet on a ship part; the first visual
   probe writes it on a duplicate and checks the draw order/scale.
 
 ## Staged plan
 
 1. **Data**: two legs on one block; save; verify two revolute + two strut joint sets in the design.
+   *Done offline 2026-12-05*: `Ships\walkersmall2.seria` carries two four-joint leg sets on one
+   ferma block; the in-game load and the editor drop are the remaining halves.
 2. **Depth probe**: duplicate one leg visually (or physically) with `m_z` 1.06 and confirm it draws
    behind, scaled, without touching collision.
 3. **One-leg motor probe**: from the mod, drive one hip revolute to a target angle with a large
    torque; log the joint angle, foot contact and hull movement.
+   *Built 2026-12-05* (`src/gait.rs`, `lift_probe`), awaiting the play check.
 4. **IK probe**: one leg lifts and plants with the two-link IK, no hull translation.
 5. **Two-leg gait**: front/rear near pair walks with A/D; measure speed, slip and body height.
 6. **Four-leg gait**: add the far pair with the diagonal phases; tune torque, stride and depth.
@@ -245,4 +340,7 @@ Open:
    hovered?
 2. Does `logicI1` survive the design save (the first data test), or do we need a sidecar?
 3. Does the editor attach two legs to one block, or is a two-pin mount block needed?
+   *Engine side answered 2026-12-05*: the block's single master pin (2003) is the leg's only
+   partner and is not recorded as consumed, so a second leg should snap onto the same point.
+   The editor drop itself is the remaining 30-second test.
 

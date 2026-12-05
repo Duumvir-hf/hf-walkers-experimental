@@ -16,6 +16,7 @@ highfleet_mod_api::export_logger!();
 
 mod battle;
 mod config;
+mod gait;
 mod legs;
 mod mem;
 mod motion;
@@ -210,6 +211,23 @@ unsafe fn install() -> Result<(), String> {
             battle::CONTINUATION
         ),
         Err(error) => log::error!("hf_walkers: battle ground spawn not installed: {error}"),
+    }
+
+    // Phase 4 diagnostics: one hip motor driven from the physics task, and nothing else.
+    if snapshot().is_some_and(|config| config.lift_probe.enabled) {
+        // SAFETY: the site is the argument save just before `b2World_Step`.
+        match unsafe {
+            session.detour_trampoline(gait::SITE, gait::STOLEN.len(), gait::trampoline())
+        } {
+            Ok(_) => log::info!(
+                "hf_walkers: lift probe hooked at {:#x} (resumes at {:#x})",
+                gait::SITE,
+                gait::CONTINUATION
+            ),
+            Err(error) => log::error!("hf_walkers: lift probe not installed: {error}"),
+        }
+    } else {
+        log::info!("hf_walkers: lift probe disabled (lift_probe.enabled is false)");
     }
 
     // SAFETY: the sites were prepared above; the session installs as one batch.

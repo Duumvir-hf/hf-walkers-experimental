@@ -35,10 +35,39 @@
 //! keep vanilla behaviour.
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::Mutex;
 
 use patchy::{ReturnType, Trampoline};
 
 use crate::{mem, patches, snapshot};
+
+/// The walkers a battle spawner has settled, oldest first.
+///
+/// The phase-4 lift probe drives the newest one that the player controls; a new battle spawns a new
+/// creature, so the list is what tells a live run from a stale one.
+static SETTLED: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+/// How many spawns are remembered; a battle spawns a handful of ships, a session several battles.
+const SETTLED_MAX: usize = 32;
+
+/// The creatures this hook has put on the ground, oldest first.
+pub(crate) fn settled_walkers() -> Vec<usize> {
+    SETTLED
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .clone()
+}
+
+/// Remembers a settled walker for the battle-side probes.
+fn remember(creature: usize) {
+    let mut settled = SETTLED.lock().unwrap_or_else(|error| error.into_inner());
+    if settled.last() == Some(&creature) || settled.contains(&creature) {
+        return;
+    }
+    if settled.len() >= SETTLED_MAX {
+        settled.remove(0);
+    }
+    settled.push(creature);
+}
 
 /// `MOV dword [R14 + 0xb48], 1` at the end of `ShipLink_SnapAllBodies`.
 pub(crate) const SITE: usize = 0x1_401b_cded;
@@ -129,9 +158,9 @@ const BATTLE_SPAWNERS: [usize; 6] = [
 /// A pair of world coordinates, as the game passes them around.
 #[repr(C)]
 #[derive(Clone, Copy, Default, Debug, PartialEq)]
-struct Vec2 {
-    x: f32,
-    y: f32,
+pub(crate) struct Vec2 {
+    pub(crate) x: f32,
+    pub(crate) y: f32,
 }
 
 /// `ShipLink_SnapBodyToAnchor(Joint *, float)`.
@@ -263,6 +292,7 @@ unsafe extern "C" fn settle_walker(creature: *mut u8, caller: usize) -> i32 {
             return GEAR_RETRACTED;
         }
 
+        remember(creature);
         GEAR_DEPLOYED
     }))
     .unwrap_or(GEAR_RETRACTED)
@@ -545,7 +575,7 @@ fn shift_creature(creature: usize, delta: f32) -> usize {
 }
 
 /// The world point of a part's own centre, through the master chain.
-fn world_point(part: usize) -> Option<Vec2> {
+pub(crate) fn world_point(part: usize) -> Option<Vec2> {
     if !mem::readable(part, 8) {
         return None;
     }
@@ -576,6 +606,21 @@ fn world_point(part: usize) -> Option<Vec2> {
     unsafe { get(part, &mut point) };
 
     point.x.is_finite().then_some(point)
+}
+
+/// The world point of the creature's hull (its frame part), or `None` when it cannot be read.
+pub(crate) fn creature_world_point(creature: usize) -> Option<Vec2> {
+    if !mem::readable(creature, patches::CREATURE_PARTS_END + 8) {
+        return None;
+    }
+
+    // SAFETY: the creature header was just proved readable.
+    let frame = unsafe { root_part(creature) };
+    if frame == 0 {
+        return None;
+    }
+
+    world_point(frame)
 }
 
 /// The creature's parts, plus any body still owned by it that the part list no longer holds.

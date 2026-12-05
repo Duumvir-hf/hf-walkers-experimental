@@ -16,6 +16,15 @@
   "mixed_fleet_warning": "MIXED ALTITUDE FLEET IMMOBILE - PLEASE SPLIT FLEET",
   "mass_per_leg_force": 1250.0,
   "capacity_exponent": 0.5,
+  "lift_probe": {
+    "enabled": false,
+    "leg": 0,
+    "lift_degrees": 25.0,
+    "motor_speed": 0.5,
+    "torque_scale": 4.0,
+    "seconds": 3.0,
+    "log_interval": 0.25
+  },
   "legs": {
     "MDL_LEG_WALKER_FAST": {
       "top_speed_kmh": 70.0,
