@@ -222,7 +222,7 @@ fn arm(config: &'static config::Config) -> Option<Probe> {
     let direction = motor_direction(assembly.hip);
     let hull = battle::creature_world_point(creature).map_or(f32::NAN, |point| point.y);
     let oid = mem::oid(assembly.thigh).unwrap_or("?");
-    let cw = signed_field(assembly.hip + JOINT_CW);
+    let cw = byte_field(assembly.hip + JOINT_CW);
     let lower = mem_or_zero(assembly.hip + JOINT_ANGLE_MIN);
     let upper = mem_or_zero(assembly.hip + JOINT_ANGLE_MAX);
     let strut = mem_or_zero(assembly.hip + JOINT_LENGTH);
@@ -385,7 +385,9 @@ fn player_walker(creature: usize) -> bool {
 }
 
 fn readable_creature(creature: usize) -> bool {
-    creature != 0 && mem::readable(creature, CREATURE_GEAR + 8)
+    // Past `+0xbd4` (the player byte) and `+0xb48` (the gear), so both reads below are inside the
+    // range this check proves.
+    creature != 0 && mem::readable(creature, BODY_PLAYER + 4)
 }
 
 /// The motor direction that lifts the leg: the retract direction.
@@ -402,7 +404,7 @@ fn lift_direction(cw: i32) -> f32 {
 
 /// [`lift_direction`] for a live joint.
 fn motor_direction(joint: usize) -> f32 {
-    lift_direction(signed_field(joint + JOINT_CW) as i32)
+    lift_direction(i32::from(byte_field(joint + JOINT_CW)))
 }
 
 /// `m_mdl_leg_force` of a leg part (the gear state machine's motor torque).
@@ -583,11 +585,14 @@ unsafe fn oriented_size(body: usize, out: &mut Vec2) {
     unsafe { size(body, out) };
 }
 
-/// A signed `i32` field, or `0` when it cannot be read (logging and the direction only).
-fn signed_field(address: usize) -> i32 {
-    if mem::readable(address, 4) {
-        // SAFETY: the field was just proved readable.
-        unsafe { mem::read::<i32>(address) }
+/// A `u8` field, or `0` when it cannot be read.
+///
+/// `m_cw` is a **byte** (`ShipLink_SnapBodyToAnchor` reads `char [joint+0x110]`), so the probe reads
+/// one byte: a four-byte read would pick up the neighbouring flags and flip the motor direction.
+fn byte_field(address: usize) -> u8 {
+    if mem::readable(address, 1) {
+        // SAFETY: the byte was just proved readable.
+        unsafe { mem::read::<u8>(address) }
     } else {
         0
     }
