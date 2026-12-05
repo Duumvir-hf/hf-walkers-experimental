@@ -396,6 +396,25 @@ What the first check has to tell us:
    (raise `torque_scale`) or slip (the foot drags)?
 4. Does the hull stay upright, or does the planted leg pull it down/over?
 
+### First results (2026-12-05): the backflip
+
+Two separate causes, both visible in `Modloader\logs\Highfleetcracked_2026-12-05_14-36-26.log`:
+
+* **The swing stomped.** The lift arc used `lift * sin(pi * u)` with `u` linear in time, so the foot
+  arrived at the plant with its **maximum vertical speed** — 58 units/s for `lift 10` over a
+  0.54 s swing. That impulse at contact is what threw the hull over.
+  Fix: the swing now eases in time as well as space (`smooth(u)` for both the lerp and the arc), so
+  the foot leaves and meets the ground at zero speed.
+* **The plants were stale.** A battle restart moved the world by ~1100 units while the old creature
+  still read as the player's walker, so the legs were asked to reach plants in the previous scene
+  (`err 1700`) and yanked the hull. Fix: a guard stands the trot down (motors off) when any foot is
+  more than 200 units from its plant, and another does the same when the hull has tipped more than
+  0.6 rad from the angle it started at.
+
+Also: plants are now pulled inside **90 % of the leg's reach**, because a fully extended leg has no
+leverage and the servo throws the hull instead of walking it, and `servo_gain` (4) / `servo_speed`
+(1 rad/s) are config — the first build's 8 / 3 rad/s was far faster than a heavy hull needs.
+
 ## Damage and failure
 
 Legs are ordinary damageable parts.
