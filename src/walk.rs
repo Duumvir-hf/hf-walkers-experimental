@@ -19,8 +19,8 @@ use std::sync::Mutex;
 
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
 
-use crate::config;
 use crate::gait::{self, Assembly, Ik, Vec2};
+use crate::{config, mem};
 
 /// How long after the spawn the model is taken, so the joints have settled onto their limits.
 const SETTLE_SECONDS: f32 = 0.5;
@@ -49,6 +49,11 @@ struct Leg {
     offset: f32,
     /// Last frame's stance flag, for the transitions.
     stance: bool,
+    /// The strut frequency the deployed pose had, restored while this leg carries the hull.
+    strut_hz_rest: f32,
+    /// Previous frame's body angles, for the servo's damping term.
+    last_a1: f32,
+    last_a2: f32,
 }
 
 /// The walker's current trot.
@@ -89,7 +94,7 @@ pub(crate) fn tick(config: &'static config::Config, dt: f32) {
 
     let mut run = RUN.lock().unwrap_or_else(|error| error.into_inner());
     if !matches!(run.as_ref(), Some(walk) if walk.creature == creature) {
-        *run = arm(creature);
+        *run = arm(creature, settings);
     }
 
     let Some(walk) = run.as_mut() else {
@@ -135,7 +140,7 @@ pub(crate) fn tick(config: &'static config::Config, dt: f32) {
 
     let mut report: Vec<Report> = Vec::with_capacity(walk.legs.len());
     for leg in walk.legs.iter_mut() {
-        report.push(drive(walk.clock, walk.direction, leg, settings));
+        report.push(drive(walk.clock, walk.direction, leg, settings, dt));
     }
 
     if walk.elapsed >= walk.last_log + settings.log_interval {
@@ -241,7 +246,7 @@ struct Report {
 }
 
 /// Moves one leg: pick the target for its phase, solve the IK, drive both joints.
-fn drive(clock: f32, direction: f32, leg: &mut Leg, settings: &config::Gait) -> Report {
+fn drive(clock: f32, direction: f32, leg: &mut Leg, settings: &config::Gait, dt: f32) -> Report {
     let duty = settings.duty;
     let phase = leg_phase(clock, leg.offset);
     let stance = is_stance(phase, duty);
@@ -288,9 +293,16 @@ fn drive(clock: f32, direction: f32, leg: &mut Leg, settings: &config::Gait) -> 
         ..Report::default()
     };
 
-    if settings.strut_hz > 0.0 {
-        gait::set_strut_frequency(leg.assembly.hip_strut, settings.strut_hz);
-        gait::set_strut_frequency(leg.assembly.knee_strut, settings.strut_hz);
+    // A planted leg carries the hull, so its strut stays at the deployed stiffness (a stiff spring is
+    // what damps the stand-up); a swinging leg goes soft so the motor is not fought.
+    let strut_hz = if stance {
+        leg.strut_hz_rest
+    } else {
+        settings.strut_hz
+    };
+    if strut_hz > 0.0 {
+        gait::set_strut_frequency(leg.assembly.hip_strut, strut_hz);
+        gait::set_strut_frequency(leg.assembly.knee_strut, strut_hz);
     }
     gait::servo(leg.assembly.hip_strut);
     gait::servo(leg.assembly.knee_strut);
@@ -310,23 +322,26 @@ fn drive(clock: f32, direction: f32, leg: &mut Leg, settings: &config::Gait) -> 
         return report;
     };
 
+    // A PD servo: the angle error moves the joint, the joint's own speed brakes it. Without the
+    // brake the hull bounces around the target instead of settling onto its legs.
     let thigh = gait::wrap_angle(a1 - pose.a1);
-    let calf = gait::wrap_angle(a2 - pose.a2);
+    let calf = gait::wrap_angle(a2 - pose.a2) - thigh;
+    let (omega1, omega2) = if dt > 0.0 {
+        (
+            gait::wrap_angle(pose.a1 - leg.last_a1) / dt,
+            gait::wrap_angle(pose.a2 - leg.last_a2) / dt,
+        )
+    } else {
+        (0.0, 0.0)
+    };
+    leg.last_a1 = pose.a1;
+    leg.last_a2 = pose.a2;
+
     let torque = gait::leg_torque(leg.assembly.thigh) * settings.torque_scale;
-    gait::servo_joint(
-        leg.assembly.hip,
-        thigh,
-        torque,
-        settings.servo_gain,
-        settings.servo_speed,
-    );
-    gait::servo_joint(
-        leg.assembly.knee,
-        calf - thigh,
-        torque,
-        settings.servo_gain,
-        settings.servo_speed,
-    );
+    let hip_rate = settings.servo_gain * thigh - settings.servo_damping * omega1;
+    let knee_rate = settings.servo_gain * calf - settings.servo_damping * (omega2 - omega1);
+    gait::drive_joint(leg.assembly.hip, hip_rate, torque, settings.servo_speed);
+    gait::drive_joint(leg.assembly.knee, knee_rate, torque, settings.servo_speed);
 
     report.foot = gait::controlled_foot(leg.ik, pose.hip, a1, a2);
     report.error = gait::distance(report.foot, target);
@@ -335,8 +350,18 @@ fn drive(clock: f32, direction: f32, leg: &mut Leg, settings: &config::Gait) -> 
 }
 
 /// Builds the two legs (nothing is measured yet).
-fn arm(creature: usize) -> Option<Walk> {
-    let picked = pick_legs(creature);
+fn arm(creature: usize, settings: &config::Gait) -> Option<Walk> {
+    for assembly in gait::assemblies(creature) {
+        let oid = mem::oid(assembly.thigh).unwrap_or("?");
+        let hip = gait::hip_point(assembly);
+        log::info!(
+            "hf_walkers: trot found {oid} at hip ({:.1}, {:.1})",
+            hip.map_or(f32::NAN, |point| point.x),
+            hip.map_or(f32::NAN, |point| point.y)
+        );
+    }
+
+    let picked = pick_legs(creature, settings);
     if picked.len() < 2 {
         complaint("the trot needs two legs at different x; this walker has fewer");
         return None;
@@ -362,6 +387,9 @@ fn arm(creature: usize) -> Option<Walk> {
             to: Vec2 { x: 0.0, y: 0.0 },
             offset,
             stance: true,
+            strut_hz_rest: 0.0,
+            last_a1: 0.0,
+            last_a2: 0.0,
         })
         .collect();
 
@@ -403,6 +431,9 @@ fn take_models(walk: &mut Walk) -> bool {
         leg.from = ik.start;
         leg.to = ik.start;
         leg.stance = true;
+        leg.strut_hz_rest = gait::strut_frequency(leg.assembly.hip_strut);
+        leg.last_a1 = gait::body_angle(leg.assembly.thigh).unwrap_or(0.0);
+        leg.last_a2 = gait::body_angle(leg.assembly.calf).unwrap_or(0.0);
         seen.push((index, leg.assembly, leg.offset, ik));
     }
 
@@ -438,14 +469,50 @@ fn take_models(walk: &mut Walk) -> bool {
 
 /// The legs to walk, each with its phase offset, as `(assembly, offset)`.
 ///
-/// The two legs at the same hip position are the near and far copy of one visible leg; with two hip
-/// positions that is the four-leg rig. The diagonal pair walks together: the near copy of the first
-/// hip and the far copy of the second share phase 0, their twins share 0.5. A two-leg walker simply
-/// gets one leg per hip, half a cycle apart.
-fn pick_legs(creature: usize) -> Vec<(Assembly, f32)> {
-    let mut all: Vec<(f32, usize, Assembly)> = gait::assemblies(creature)
-        .into_iter()
-        .filter_map(|assembly| gait::hip_point(assembly).map(|hip| (hip.x, 0, assembly)))
+/// A **designated** leg (its thigh part name listed in `gait.legs`) takes its phase from its role and
+/// only designated legs walk. Otherwise the legs are picked by hip position: the two legs at one hip
+/// are the near and far copy of one visible leg, the diagonal pairs share a phase, and a two-leg
+/// walker gets one leg per hip, half a cycle apart.
+fn pick_legs(creature: usize, settings: &config::Gait) -> Vec<(Assembly, f32)> {
+    let all = gait::assemblies(creature);
+    if !settings.legs.is_empty() {
+        if let Some(picked) = designated(&all, settings) {
+            return picked;
+        }
+        complaint("gait.legs names no thigh the walker has; picking by position");
+    }
+
+    positioned(&all)
+}
+
+/// The legs whose thigh part name is listed in `gait.legs`, one per role.
+fn designated(all: &[Assembly], settings: &config::Gait) -> Option<Vec<(Assembly, f32)>> {
+    let mut picked: Vec<(Assembly, f32)> = Vec::new();
+    for assembly in all {
+        let Some(oid) = mem::oid(assembly.thigh) else {
+            continue;
+        };
+        let Some((_, role)) = settings
+            .legs
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case(oid))
+        else {
+            continue;
+        };
+        if picked.iter().any(|(_, offset)| offset == &role.offset()) {
+            continue;
+        }
+        picked.push((*assembly, role.offset()));
+    }
+
+    (!picked.is_empty()).then_some(picked)
+}
+
+/// Legs picked and phased by hip position.
+fn positioned(all: &[Assembly]) -> Vec<(Assembly, f32)> {
+    let mut all: Vec<(f32, usize, Assembly)> = all
+        .iter()
+        .filter_map(|assembly| gait::hip_point(*assembly).map(|hip| (hip.x, 0, *assembly)))
         .collect();
     all.sort_by(|a, b| a.0.total_cmp(&b.0));
 

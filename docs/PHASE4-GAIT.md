@@ -367,10 +367,13 @@ The test is now a **rate**: slower than 10 % of the commanded motor speed for 0.
 
 The first build that moves the hull. Two legs, half a cycle apart, and **A/D** for the direction.
 
-* **Which legs:** up to **two per hip position** (the near and far copy), so a four-leg rig walks as a
-  diagonal trot: (near of one hip + far of the other) share phase 0, their twins share 0.5
-  (`diagonal_offset`, parity of hip index + copy index). A two-leg walker gets one leg per hip, half a
-  cycle apart. The clones are recognised by sharing a hip position within 2 units, no tagging needed.
+* **Which legs:** a **designated** leg (its thigh part name listed in `gait.legs`, value
+  `front-near` / `front-far` / `rear-near` / `rear-far`) walks with the phase of its role and only
+  designated legs walk. Without designation the legs are picked by hip position: up to two per hip
+  (near and far copy), with the diagonal pairs in phase, and a two-leg walker gets one per hip, half
+  a cycle apart. The clones are recognised by sharing a hip position within 2 units.
+  At arming the log lists every thigh it found (`trot found <oid> at hip (x, y)`) so the names for
+  the designation map are right there.
 * **The cycle:** `period` seconds per full cycle; a leg is planted for `duty` of it (0.55 by default,
   so the legs overlap and the hull is never on one foot) and swings for the rest.
 * **Stance:** the foot point is pinned to a world point — the servo holds it there and the hull rides
@@ -424,6 +427,27 @@ Two separate causes, both visible in `Modloader\logs\Highfleetcracked_2026-12-05
 Also: plants are now pulled inside **90 % of the leg's reach**, because a fully extended leg has no
 leverage and the servo throws the hull instead of walking it, and `servo_gain` (4) / `servo_speed`
 (1 rad/s) are config — the first build's 8 / 3 rad/s was far faster than a heavy hull needs.
+
+### Second rig (`walkerwide`, four legs, 2026-12-05)
+
+With the multi-joint patch the wide rig has **four working legs** (two per `MDL_FERMA2X2_WALKER`
+block) and the log confirms the diagonal pairing: phases `0.00, 0.50, 0.50, 0.00`.
+What still went wrong:
+
+* The hull **bounced in place**: the stance servo pulls the feet to the ground, the reaction lifts the
+  hull (15 units in the log), the lifted hull puts the plants out of reach, the servos strain
+  (`err` 6–10) and it drops again. A position servo with no damping on a heavy mass does exactly
+  that.
+  Fix: the trot's joint command is now a **PD** (`servo_damping`, default 0.5: motor speed loses
+  `damping x joint speed`), and a **stance** leg keeps its deployed strut stiffness (a stiff spring
+  damps the stand-up) while only the swing leg goes soft.
+* The right-hand pair started **2.8 units short** of the ground (`hip 26.9 above the ground, reach
+  24.1`), so those two legs could never take load. That is a design number, not a controller bug.
+* One leg's foot read `(0.0, 0.0)` for a frame — its pose read failed and `drive` skipped it that
+  frame (no motor write). If it recurs, log `ik_pose`'s failure reason.
+
+The design's thigh names are all `MDL_LEG_WALKER_FAST`, so the designation map cannot tell the four
+apart yet; that is why the user is making the thighs distinct parts.
 
 ## Damage and failure
 

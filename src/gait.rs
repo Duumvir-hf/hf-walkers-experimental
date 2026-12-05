@@ -1057,6 +1057,16 @@ fn foot_target(start: Vec2, lifted: Vec2, phase: Phase, progress: f32) -> Vec2 {
     }
 }
 
+/// Drives one revolute at a commanded speed (the trot's PD output), clamped to `max_speed`.
+pub(crate) fn drive_joint(joint: usize, rate: f32, torque: f32, max_speed: f32) {
+    if !rate.is_finite() || rate.abs() < SERVO_DEADBAND {
+        set_motor(joint, 0.0, 0.0);
+        return;
+    }
+
+    set_motor(joint, rate.clamp(-max_speed, max_speed), torque);
+}
+
 /// Drives one revolute toward an angle error.
 pub(crate) fn servo_joint(joint: usize, error: f32, torque: f32, gain: f32, max_speed: f32) {
     if error.abs() <= SERVO_DEADBAND {
@@ -1199,7 +1209,7 @@ fn strut_b2(joint: usize) -> Option<usize> {
 }
 
 /// The strut's current spring frequency, or `0` when it cannot be read.
-fn strut_frequency(joint: usize) -> f32 {
+pub(crate) fn strut_frequency(joint: usize) -> f32 {
     strut_b2(joint).map_or(0.0, |b2| {
         // SAFETY: `strut_b2` proved the field readable.
         unsafe { mem::read_f32(b2 + B2_JOINT_FREQUENCY) }

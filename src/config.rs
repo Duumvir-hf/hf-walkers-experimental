@@ -217,6 +217,30 @@ impl Default for Config {
     }
 }
 
+/// What one designated leg does in the cycle.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum LegRole {
+    /// Front of the hull, near side: walks with the rear-far leg.
+    FrontNear,
+    /// Front of the hull, far side: half a cycle later.
+    FrontFar,
+    /// Rear of the hull, near side: half a cycle later.
+    RearNear,
+    /// Rear of the hull, far side: walks with the front-near leg.
+    RearFar,
+}
+
+impl LegRole {
+    /// The leg's phase offset in the cycle.
+    pub(crate) fn offset(self) -> f32 {
+        match self {
+            Self::FrontNear | Self::RearFar => 0.0,
+            Self::FrontFar | Self::RearNear => 0.5,
+        }
+    }
+}
+
 /// The near-pair trot: two legs alternate stance and swing, and A/D set the direction.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(default, deny_unknown_fields)]
@@ -242,6 +266,10 @@ pub(crate) struct Gait {
     pub(crate) torque_scale: f32,
     /// Servo gain: motor speed per radian of joint-angle error.
     pub(crate) servo_gain: f32,
+    /// Servo damping: motor speed per radian per second of joint speed.
+    ///
+    /// Without it a heavy hull on a stiff leg bounces around the target instead of settling.
+    pub(crate) servo_damping: f32,
     /// Highest motor speed the servo may ask for, in radians per second.
     ///
     /// A heavy hull does not need a fast leg; a fast one throws it.
@@ -250,6 +278,11 @@ pub(crate) struct Gait {
     pub(crate) strut_hz: f32,
     /// Delay between two log lines, in game seconds.
     pub(crate) log_interval: f32,
+    /// Leg designation: thigh part name -> role.
+    ///
+    /// When any leg is named here, only the named legs walk (one per role) and their phase comes
+    /// from the role; otherwise the legs are picked and phased by their hip positions.
+    pub(crate) legs: HashMap<String, LegRole>,
 }
 
 impl Default for Gait {
@@ -264,9 +297,11 @@ impl Default for Gait {
             lift: 10.0,
             torque_scale: 4.0,
             servo_gain: 4.0,
+            servo_damping: 0.5,
             servo_speed: 1.0,
             strut_hz: 1.0,
             log_interval: 0.5,
+            legs: HashMap::new(),
         }
     }
 }
@@ -496,6 +531,7 @@ impl Config {
                 ("period", self.gait.period),
                 ("torque_scale", self.gait.torque_scale),
                 ("servo_gain", self.gait.servo_gain),
+                ("servo_damping", self.gait.servo_damping),
                 ("servo_speed", self.gait.servo_speed),
                 ("log_interval", self.gait.log_interval),
             ] {
@@ -620,6 +656,17 @@ mod tests {
         assert!(config.legs.contains_key("MDL_LEG_WALKER_FAST"));
         assert!(config.legs.contains_key("MDL_LEG_WALKER_HEAVY"));
         assert!(config.mass_per_leg_force > 0.0);
+    }
+
+    #[test]
+    fn the_designated_roles_pair_the_diagonals() {
+        assert_eq!(LegRole::FrontNear.offset(), 0.0);
+        assert_eq!(LegRole::RearFar.offset(), 0.0);
+        assert_eq!(LegRole::FrontFar.offset(), 0.5);
+        assert_eq!(LegRole::RearNear.offset(), 0.5);
+
+        let role: LegRole = serde_json::from_str("\"front-far\"").unwrap();
+        assert_eq!(role, LegRole::FrontFar);
     }
 
     #[test]
