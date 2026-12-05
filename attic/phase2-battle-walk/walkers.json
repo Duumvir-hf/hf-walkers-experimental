@@ -1,0 +1,50 @@
+{
+  "verbose_logging": false,
+  "start_sound": "engine_ignit_int",
+  "start_sound_volume": 100.0,
+  "walk_sound": "gear_loop",
+  "walk_sound_pitch": 1.0,
+  "walk_sound_volume": 1.0,
+  "walk_cycle_sound": "",
+  "walk_cycle_seconds": 1.0,
+  "walk_cycle_min_throttle": 0.01,
+  "walk_cycle_volume": 100.0,
+  "fuel_burn": true,
+  "battle_engines": [],
+  "spawn_clearance": 10.0,
+  "deploy_gear_on_spawn": true,
+  "battle_walk": true,
+  "battle_speed": 60.0,
+  "mixed_fleet_warning": "MIXED ALTITUDE FLEET IMMOBILE - PLEASE SPLIT FLEET",
+  "mass_per_leg_force": 1250.0,
+  "capacity_exponent": 0.5,
+  "legs": {
+    "MDL_LEG_WALKER_FAST": {
+      "top_speed_kmh": 70.0,
+      "dependency": {
+        "part": "MDL_WALKER_GYRO",
+        "top_speed_multiplier": 0.5,
+        "capacity_multiplier": 0.5,
+        "fuel_multiplier": 0.45
+      }
+    },
+    "MDL_LEG_WALKER_MEDIUM": {
+      "top_speed_kmh": 50.0,
+      "dependency": {
+        "part": "MDL_WALKER_GYRO",
+        "top_speed_multiplier": 0.75,
+        "capacity_multiplier": 0.75,
+        "fuel_multiplier": 0.68
+      }
+    },
+    "MDL_LEG_WALKER_HEAVY": {
+      "top_speed_kmh": 30.0,
+      "dependency": {
+        "part": "MDL_WALKER_GYRO",
+        "top_speed_multiplier": 0.85,
+        "capacity_multiplier": 0.85,
+        "fuel_multiplier": 0.77
+      }
+    }
+  }
+}

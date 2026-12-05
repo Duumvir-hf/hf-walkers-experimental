@@ -1,0 +1,3 @@
+target/
+*.dll
+!release/Modloader/mods/*.dll

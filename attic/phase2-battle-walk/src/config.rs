@@ -1,0 +1,605 @@
+//! `Modloader/config/walkers.json`.
+//!
+//! ```json
+//! {
+//!   "verbose_logging": false,
+//!   "start_sound": "engine_ignit_int",
+//!   "start_sound_volume": 100.0,
+//!   "walk_sound": "gear_loop",
+//!   "walk_sound_pitch": 1.0,
+//!   "walk_sound_volume": 1.0,
+//!   "walk_cycle_sound": "",
+//!   "walk_cycle_seconds": 1.0,
+//!   "walk_cycle_min_throttle": 0.01,
+//!   "walk_cycle_volume": 100.0,
+//!   "fuel_burn": true,
+//!   "battle_engines": ["MDL_ENGINE_ARMORED_CORE"],
+//!   "spawn_clearance": 10.0,
+//!   "deploy_gear_on_spawn": true,
+//!   "battle_walk": true,
+//!   "battle_speed": 60.0,
+//!   "mixed_fleet_warning": "MIXED ALTITUDE FLEET IMMOBILE - PLEASE SPLIT FLEET",
+//!   "mass_per_leg_force": 10.0,
+//!   "capacity_exponent": 0.5,
+//!   "legs": {
+//!     "MDL_LEG_WALKER_FAST": {
+//!       "dependency": {
+//!         "part": "MDL_WALKER_GYRO",
+//!         "top_speed_multiplier": 0.5,
+//!         "capacity_multiplier": 0.5,
+//!         "fuel_multiplier": 2.0
+//!       }
+//!     }
+//!   }
+//! }
+//! ```
+//!
+//! * `verbose_logging` prints one line per walker and period with its ceiling, capacity and speed.
+//! * `start_sound` is the sample a walker fleet plays when it is ordered to move; vanilla's own
+//!   ignition is what the mod replaces, so the default keeps the familiar sound.
+//!   An empty name silences it and `start_sound_volume` is on vanilla's `0..100` scale.
+//! * `walk_sound` is the sample a walker fleet's ambient map loop plays while it sits on the map,
+//!   in place of the vanilla `turbine_01`; the game's own loop, volume ramp and pitch are kept.
+//! * `walk_sound_pitch` overrides the loop's pitch for walkers, because vanilla drives it from the
+//!   fleet's speed and pins a grounded fleet at `0.1`.
+//! * `walk_cycle_sound` is a repeating one-shot (a footstep/leg cycle) played over the loop while the
+//!   fleet walks; an empty name turns it off.
+//! * `walk_cycle_seconds` is the delay between two cycles at full throttle, and
+//!   `walk_cycle_min_throttle` is the smallest divisor, so a fleet that crawls repeats slowly instead
+//!   of never; `walk_cycle_volume` is on the same `0..100` scale as `start_sound_volume`.
+//! * `fuel_burn` makes a walking fleet burn map fuel the way a flying one does; `false` keeps the
+//!   stock grounded behaviour, where a fleet that is not climbing burns nothing.
+//! * `battle_engines` lists engine parts the walker test ignores, so a walker may carry them.
+//! * `spawn_clearance` is how far above the surface a walker is placed when it spawns in a battle.
+//! * `deploy_gear_on_spawn` makes that spawn put the legs down instead of folding them; `false`
+//!   keeps vanilla's airborne spawn with folded gear.
+//! * `battle_walk` lets the player's deployed walker walk left and right in battle with the game's
+//!   own left/right movement keys; `false` leaves it standing where it spawned.
+//! * `battle_speed` is that walk's speed in world units per second (`0` stands still).
+//! * `mixed_fleet_warning` is drawn over a fleet that mixes walkers and flying ships; it is visual
+//!   only, writes nothing, and an empty string turns it off.
+//! * `mass_per_leg_force` is how much ship mass one point of `m_mdl_leg_force` carries at the legs'
+//!   full top speed (5000 = five tonnes per point).
+//!   More force than this is wasted, less force walks slower.
+//! * `capacity_exponent` shapes that shortfall: `speed = top * ratio ^ exponent`.
+//!   `0.5` (the default) is forgiving, `1.0` is linear, above `1.0` is harsh.
+//! * `legs` is the registry of walker legs, keyed by part name.
+//!   Every entry names the leg's top speed, so a walker's behaviour is one table.
+//!   A leg that is not listed behaves as an ordinary vanilla leg.
+//! * `top_speed_kmh` is the leg's top speed in km/h; the ship walks no faster than its slowest leg.
+//! * `dependency` (optional) names the part the ship must carry.
+//!   Without it the leg loses `top_speed_multiplier` of its top speed, `capacity_multiplier` of its
+//!   leg force and pays `fuel_multiplier` times its fuel need.
+
+use std::collections::HashMap;
+
+use serde::{Deserialize, Serialize};
+
+use crate::legs;
+
+/// Where the modloader keeps this mod's settings (relative to the game folder).
+pub(crate) const PATH: &str = "Modloader/config/walkers.json";
+
+/// The build's own copy of the config, used when the game folder has none.
+pub(crate) const SHIPPED: &str = include_str!("../release/Modloader/config/walkers.json");
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct Config {
+    /// One log line per walker and period.
+    pub(crate) verbose_logging: bool,
+    /// Sound played when a walker fleet is ordered to move, in place of the vanilla ignition.
+    ///
+    /// An empty name plays nothing.
+    pub(crate) start_sound: String,
+    /// Volume of [`Config::start_sound`], the same scale vanilla uses (`100.0` is its ignition).
+    pub(crate) start_sound_volume: f32,
+    /// Sample a walker fleet's ambient map loop plays instead of the vanilla turbine.
+    ///
+    /// The game keeps its loop, volume ramp and pitch; only the sample name changes.
+    pub(crate) walk_sound: String,
+    /// Pitch scale of that loop (`1.0` = the sample's own rate).
+    ///
+    /// Vanilla drives the ambient pitch from the fleet's speed and pins a grounded fleet at `0.1`,
+    /// which turns the walking loop into a barely audible rumble.
+    pub(crate) walk_sound_pitch: f32,
+    /// Volume multiplier for that loop (`1.0` = vanilla's base volume, `40.0`).
+    pub(crate) walk_sound_volume: f32,
+    /// Sample of the repeating walk cycle (a footstep/leg one-shot), played while the fleet walks.
+    ///
+    /// An empty name turns the cycle off; the ambient loop is what remains.
+    pub(crate) walk_cycle_sound: String,
+    /// Delay between two cycle sounds at full throttle, in game seconds.
+    pub(crate) walk_cycle_seconds: f32,
+    /// Smallest throttle divisor, so a fleet that crawls repeats slowly instead of never.
+    ///
+    /// `0.01` makes the longest delay `walk_cycle_seconds / 0.01` = 100 s for the shipped `1.0`.
+    pub(crate) walk_cycle_min_throttle: f32,
+    /// Volume of the cycle sound, on vanilla's `0..100` scale.
+    pub(crate) walk_cycle_volume: f32,
+    /// Whether a walking fleet burns strategic-map fuel like a flying one.
+    ///
+    /// Vanilla burns fuel only for a fleet that is in the air (or climbing from the ground), so a
+    /// walker's fuel would never fall without this.
+    pub(crate) fuel_burn: bool,
+    /// Engine parts the walker test ignores, keyed by part name.
+    ///
+    /// A walker may carry these "battle engines" (thrusters) without becoming a flying ship: the
+    /// strategic-map thrust is overwritten for a walker, so they cannot give it map speed.
+    pub(crate) battle_engines: Vec<String>,
+    /// How far above the terrain a walker's lowest point is placed when it spawns in a battle.
+    pub(crate) spawn_clearance: f32,
+    /// Whether a walker's battle spawn puts it on the ground with its legs deployed.
+    ///
+    /// `false` keeps vanilla's airborne spawn, where the ship falls with its gear folded.
+    pub(crate) deploy_gear_on_spawn: bool,
+    /// Whether the player's deployed walker walks left and right in battle.
+    ///
+    /// The keys are the game's own lateral movement bindings (`Config.ini`), and only a ship whose
+    /// gear is deployed moves.
+    pub(crate) battle_walk: bool,
+    /// The battle walk's speed in world units per second; `0` stands still.
+    pub(crate) battle_speed: f32,
+    /// Text drawn over a fleet that mixes walkers and flying ships.
+    ///
+    /// Purely visual: nothing is written to the game and orders are not touched.
+    /// An empty string draws nothing.
+    pub(crate) mixed_fleet_warning: String,
+    /// Mass one point of `m_mdl_leg_force` carries at the full top speed.
+    pub(crate) mass_per_leg_force: f32,
+    /// Shortfall shape: `speed = top * ratio ^ capacity_exponent`.
+    pub(crate) capacity_exponent: f32,
+    /// The walker legs, keyed by part name.
+    pub(crate) legs: HashMap<String, LegRule>,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            verbose_logging: false,
+            start_sound: "engine_ignit_int".to_owned(),
+            start_sound_volume: 100.0,
+            walk_sound: "gear_loop".to_owned(),
+            walk_sound_pitch: 1.0,
+            walk_sound_volume: 1.0,
+            walk_cycle_sound: String::new(),
+            walk_cycle_seconds: 1.0,
+            walk_cycle_min_throttle: 0.01,
+            walk_cycle_volume: 100.0,
+            fuel_burn: true,
+            battle_engines: Vec::new(),
+            spawn_clearance: 10.0,
+            deploy_gear_on_spawn: true,
+            battle_walk: true,
+            battle_speed: 60.0,
+            mixed_fleet_warning: "MIXED ALTITUDE FLEET IMMOBILE - PLEASE SPLIT FLEET".to_owned(),
+            mass_per_leg_force: 5000.0,
+            capacity_exponent: 0.5,
+            legs: HashMap::new(),
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct LegRule {
+    /// Top speed of this leg in km/h.
+    pub(crate) top_speed_kmh: f32,
+    /// The part this leg needs, and what happens without it.
+    pub(crate) dependency: Option<Dependency>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct Dependency {
+    /// Part name that must be present on the ship.
+    pub(crate) part: String,
+    /// Top-speed multiplier while the part is missing.
+    pub(crate) top_speed_multiplier: f32,
+    /// Leg-force multiplier while the part is missing.
+    pub(crate) capacity_multiplier: f32,
+    /// Fuel-need multiplier while the part is missing.
+    ///
+    /// The game's map range *grows* with the ship's fuel need and with a lower speed, so a value
+    /// **below** `1.0` makes the dependency-less walker burn faster; above `1.0` it would carry
+    /// further.
+    pub(crate) fuel_multiplier: f32,
+}
+
+impl Default for Dependency {
+    fn default() -> Self {
+        Self {
+            part: String::new(),
+            top_speed_multiplier: 1.0,
+            capacity_multiplier: 1.0,
+            fuel_multiplier: 1.0,
+        }
+    }
+}
+
+impl Config {
+    /// The distinct dependency part names, so one pass over a ship can resolve all of them.
+    pub(crate) fn dependency_names(&self) -> Vec<&str> {
+        let mut names: Vec<&str> = self
+            .legs
+            .values()
+            .filter_map(|rule| rule.dependency.as_ref())
+            .map(|dependency| dependency.part.as_str())
+            .collect();
+        names.sort_unstable();
+        names.dedup();
+        names
+    }
+
+    /// True when `oid` is one of the configured battle engines (case-insensitive).
+    pub(crate) fn is_battle_engine(&self, oid: &str) -> bool {
+        self.battle_engines
+            .iter()
+            .any(|engine| legs::matches(engine, oid))
+    }
+
+    /// Uppercases every name so lookups do not care about case, then rejects nonsense values.
+    fn normalise(self) -> Result<Self, Vec<String>> {
+        let mut errors = Vec::new();
+
+        if !self.spawn_clearance.is_finite() {
+            errors.push(format!(
+                "spawn_clearance: {} is not usable",
+                self.spawn_clearance
+            ));
+        }
+        if !self.battle_speed.is_finite() || self.battle_speed < 0.0 {
+            errors.push(format!("battle_speed: {} is not usable", self.battle_speed));
+        }
+
+        if !self.mass_per_leg_force.is_finite() || self.mass_per_leg_force <= 0.0 {
+            errors.push(format!(
+                "mass_per_leg_force: {} is not usable",
+                self.mass_per_leg_force
+            ));
+        }
+        if !self.capacity_exponent.is_finite() || self.capacity_exponent < 0.0 {
+            errors.push(format!(
+                "capacity_exponent: {} is not usable",
+                self.capacity_exponent
+            ));
+        }
+        if !self.walk_sound_volume.is_finite() || self.walk_sound_volume < 0.0 {
+            errors.push(format!(
+                "walk_sound_volume: {} is not usable",
+                self.walk_sound_volume
+            ));
+        }
+        if !self.walk_sound_pitch.is_finite() || self.walk_sound_pitch <= 0.0 {
+            errors.push(format!(
+                "walk_sound_pitch: {} is not usable",
+                self.walk_sound_pitch
+            ));
+        }
+        if !self.start_sound_volume.is_finite() || self.start_sound_volume < 0.0 {
+            errors.push(format!(
+                "start_sound_volume: {} is not usable",
+                self.start_sound_volume
+            ));
+        }
+        if !self.walk_cycle_seconds.is_finite() || self.walk_cycle_seconds <= 0.0 {
+            errors.push(format!(
+                "walk_cycle_seconds: {} is not usable",
+                self.walk_cycle_seconds
+            ));
+        }
+        if !self.walk_cycle_min_throttle.is_finite() || self.walk_cycle_min_throttle <= 0.0 {
+            errors.push(format!(
+                "walk_cycle_min_throttle: {} is not usable",
+                self.walk_cycle_min_throttle
+            ));
+        }
+        if !self.walk_cycle_volume.is_finite() || self.walk_cycle_volume < 0.0 {
+            errors.push(format!(
+                "walk_cycle_volume: {} is not usable",
+                self.walk_cycle_volume
+            ));
+        }
+
+        let mut battle_engines = Vec::with_capacity(self.battle_engines.len());
+        for name in self.battle_engines {
+            let name = name.trim().to_uppercase();
+            if name.is_empty() {
+                errors.push("battle_engines: an empty part name".to_owned());
+                continue;
+            }
+            battle_engines.push(name);
+        }
+
+        let mut legs = HashMap::with_capacity(self.legs.len());
+        for (name, mut rule) in self.legs {
+            let name = name.trim().to_uppercase();
+            if name.is_empty() {
+                errors.push("legs: an empty part name".to_owned());
+                continue;
+            }
+
+            if !rule.top_speed_kmh.is_finite() || rule.top_speed_kmh <= 0.0 {
+                errors.push(format!(
+                    "legs.{name}.top_speed_kmh: {} is not a usable top speed",
+                    rule.top_speed_kmh
+                ));
+            }
+
+            if let Some(dependency) = rule.dependency.take() {
+                let part = dependency.part.trim().to_uppercase();
+                if part.is_empty() {
+                    errors.push(format!("legs.{name}.dependency.part: no part name"));
+                }
+                for (field, value) in [
+                    ("top_speed_multiplier", dependency.top_speed_multiplier),
+                    ("capacity_multiplier", dependency.capacity_multiplier),
+                    ("fuel_multiplier", dependency.fuel_multiplier),
+                ] {
+                    if !value.is_finite() || value < 0.0 {
+                        errors.push(format!(
+                            "legs.{name}.dependency.{field}: {value} is not usable"
+                        ));
+                    }
+                }
+                rule.dependency = Some(Dependency { part, ..dependency });
+            }
+
+            legs.insert(name, rule);
+        }
+
+        if errors.is_empty() {
+            Ok(Self {
+                legs,
+                battle_engines,
+                ..self
+            })
+        } else {
+            Err(errors)
+        }
+    }
+}
+
+/// Reads the config; a missing file is replaced with [`SHIPPED`].
+pub(crate) fn load() -> Result<Config, Vec<String>> {
+    let text = match std::fs::read_to_string(PATH) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            if let Some(parent) = std::path::Path::new(PATH).parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            match std::fs::write(PATH, SHIPPED) {
+                Ok(()) => log::info!("hf_walkers: no {PATH}; wrote the shipped config"),
+                Err(error) => log::warn!("hf_walkers: no {PATH} and cannot write it: {error}"),
+            }
+            SHIPPED.to_owned()
+        }
+        Err(error) => return Err(vec![format!("{PATH}: cannot be read: {error}")]),
+    };
+
+    // A UTF-8 BOM would otherwise be a parse error.
+    let text = text.trim_start_matches('\u{feff}');
+    let config: Config = serde_json::from_str(text)
+        .map_err(|error| vec![format!("{PATH}: cannot be parsed: {error}")])?;
+
+    config.normalise()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_shipped_config_parses_and_is_normalised() {
+        let config: Config = serde_json::from_str(SHIPPED).expect("the shipped config parses");
+        let config = config.normalise().expect("the shipped config is usable");
+
+        assert!(!config.verbose_logging);
+        assert!(config.legs.contains_key("MDL_LEG_WALKER_FAST"));
+        assert!(config.legs.contains_key("MDL_LEG_WALKER_HEAVY"));
+        assert!(config.mass_per_leg_force > 0.0);
+    }
+
+    #[test]
+    fn the_walk_cycle_defaults_to_off_with_a_one_second_gait() {
+        let config = Config::default();
+
+        assert_eq!(config.walk_cycle_sound, "", "no cycle sample is guessed");
+        assert_eq!(config.walk_cycle_seconds, 1.0);
+        assert_eq!(config.walk_cycle_min_throttle, 0.01);
+        assert_eq!(config.walk_cycle_volume, 100.0);
+    }
+
+    #[test]
+    fn a_walk_cycle_that_cannot_run_is_rejected() {
+        for text in [
+            r#"{"walk_cycle_seconds": 0}"#,
+            r#"{"walk_cycle_seconds": -1}"#,
+            r#"{"walk_cycle_min_throttle": 0}"#,
+            r#"{"walk_cycle_min_throttle": -0.1}"#,
+            r#"{"walk_cycle_volume": -1}"#,
+        ] {
+            let config: Config = serde_json::from_str(text).unwrap();
+            assert!(config.normalise().is_err(), "{text} must be rejected");
+        }
+    }
+
+    #[test]
+    fn a_walker_burns_fuel_unless_it_is_turned_off() {
+        assert!(Config::default().fuel_burn);
+
+        let config: Config = serde_json::from_str(r#"{"fuel_burn": false}"#).unwrap();
+        assert!(!config.fuel_burn);
+    }
+
+    #[test]
+    fn the_battle_spawn_defaults_put_a_walker_on_the_ground() {
+        let config = Config::default();
+
+        assert_eq!(config.spawn_clearance, 10.0);
+        assert!(config.deploy_gear_on_spawn);
+    }
+
+    #[test]
+    fn the_battle_walk_is_on_at_sixty_units_per_second() {
+        let config = Config::default();
+
+        assert!(config.battle_walk);
+        assert_eq!(config.battle_speed, 60.0);
+    }
+
+    #[test]
+    fn a_battle_speed_of_zero_stands_still_but_a_negative_one_is_rejected() {
+        let still: Config = serde_json::from_str(r#"{"battle_speed": 0}"#).unwrap();
+        assert_eq!(still.normalise().unwrap().battle_speed, 0.0);
+
+        for text in [
+            r#"{"battle_speed": -1}"#,
+            r#"{"battle_speed": 1e400}"#,
+            r#"{"battle_speed": null}"#,
+        ] {
+            let parsed = serde_json::from_str::<Config>(text);
+            assert!(
+                parsed.is_err() || parsed.unwrap().normalise().is_err(),
+                "{text} must be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn a_non_finite_clearance_is_rejected() {
+        for text in [
+            r#"{"spawn_clearance": 1e400}"#,
+            r#"{"spawn_clearance": null}"#,
+        ] {
+            let parsed = serde_json::from_str::<Config>(text);
+            assert!(
+                parsed.is_err() || parsed.unwrap().normalise().is_err(),
+                "{text} must be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn battle_engines_are_ignored_without_case() {
+        let config: Config =
+            serde_json::from_str(r#"{"battle_engines": ["mdl_engine_thruster"]}"#).unwrap();
+        let config = config.normalise().unwrap();
+
+        assert_eq!(config.battle_engines, vec!["MDL_ENGINE_THRUSTER"]);
+        assert!(config.is_battle_engine("mdl_engine_thruster"));
+        assert!(!config.is_battle_engine("MDL_ENGINE_03"));
+        assert!(!Config::default().is_battle_engine("MDL_ENGINE_03"));
+    }
+
+    #[test]
+    fn an_empty_battle_engine_name_is_rejected() {
+        let config: Config = serde_json::from_str(r#"{"battle_engines": [" "]}"#).unwrap();
+
+        assert!(config.normalise().is_err());
+    }
+
+    #[test]
+    fn unknown_keys_are_rejected() {
+        let error = serde_json::from_str::<Config>(r#"{"verbose": true}"#).unwrap_err();
+        assert!(error.to_string().contains("verbose"), "{error}");
+    }
+
+    #[test]
+    fn unknown_leg_keys_are_rejected() {
+        let error =
+            serde_json::from_str::<Config>(r#"{"legs": {"MDL_X": {"speed": 2}}}"#).unwrap_err();
+        assert!(error.to_string().contains("speed"), "{error}");
+    }
+
+    #[test]
+    fn names_are_uppercased() {
+        let config: Config = serde_json::from_str(
+            r#"{"legs": {"mdl_leg_walker_fast": {"top_speed_kmh": 70,
+                "dependency": {"part": "mdl_walker_gyro"}}}}"#,
+        )
+        .unwrap();
+        let config = config.normalise().unwrap();
+
+        let rule = config
+            .legs
+            .get("MDL_LEG_WALKER_FAST")
+            .expect("the key is uppercased");
+        assert_eq!(rule.dependency.as_ref().unwrap().part, "MDL_WALKER_GYRO");
+    }
+
+    #[test]
+    fn a_dependency_defaults_to_no_penalty() {
+        let config: Config = serde_json::from_str(
+            r#"{"legs": {"MDL_X": {"top_speed_kmh": 40, "dependency": {"part": "MDL_GYRO"}}}}"#,
+        )
+        .unwrap();
+        let config = config.normalise().unwrap();
+
+        let dependency = config.legs["MDL_X"].dependency.as_ref().unwrap();
+        assert_eq!(dependency.top_speed_multiplier, 1.0);
+        assert_eq!(dependency.capacity_multiplier, 1.0);
+        assert_eq!(dependency.fuel_multiplier, 1.0);
+    }
+
+    #[test]
+    fn a_leg_without_a_top_speed_is_rejected() {
+        let config: Config = serde_json::from_str(r#"{"legs": {"MDL_X": {}}}"#).unwrap();
+
+        let errors = config.normalise().unwrap_err();
+        assert!(
+            errors.iter().any(|error| error.contains("top_speed_kmh")),
+            "{errors:?}"
+        );
+    }
+
+    #[test]
+    fn negative_and_non_finite_values_are_rejected() {
+        for text in [
+            r#"{"legs": {"MDL_X": {"top_speed_kmh": -70}}}"#,
+            r#"{"legs": {"MDL_X": {"top_speed_kmh": 70,
+                "dependency": {"part": "G", "top_speed_multiplier": -1}}}}"#,
+            r#"{"legs": {"MDL_X": {"top_speed_kmh": 70,
+                "dependency": {"part": "G", "capacity_multiplier": -1}}}}"#,
+            r#"{"legs": {"MDL_X": {"top_speed_kmh": 70,
+                "dependency": {"part": "G", "fuel_multiplier": -2}}}}"#,
+            r#"{"mass_per_leg_force": 0}"#,
+            r#"{"mass_per_leg_force": -5}"#,
+            r#"{"capacity_exponent": -1}"#,
+        ] {
+            let config: Config = serde_json::from_str(text).unwrap();
+            assert!(config.normalise().is_err(), "{text} must be rejected");
+        }
+    }
+
+    #[test]
+    fn an_empty_leg_name_is_rejected() {
+        let config: Config =
+            serde_json::from_str(r#"{"legs": {" ": {"top_speed_kmh": 40}}}"#).unwrap();
+        assert!(config.normalise().is_err());
+    }
+
+    #[test]
+    fn an_empty_dependency_part_is_rejected() {
+        let config: Config = serde_json::from_str(
+            r#"{"legs": {"MDL_X": {"top_speed_kmh": 40, "dependency": {"part": " "}}}}"#,
+        )
+        .unwrap();
+        assert!(config.normalise().is_err());
+    }
+
+    #[test]
+    fn the_dependency_names_are_distinct() {
+        let config: Config = serde_json::from_str(
+            r#"{"legs": {
+                "A": {"top_speed_kmh": 70, "dependency": {"part": "MDL_GYRO"}},
+                "B": {"top_speed_kmh": 50, "dependency": {"part": "mdl_gyro"}},
+                "C": {"top_speed_kmh": 30}
+            }}"#,
+        )
+        .unwrap();
+        let config = config.normalise().unwrap();
+
+        assert_eq!(config.dependency_names(), vec!["MDL_GYRO"]);
+    }
+}

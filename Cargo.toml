@@ -1,0 +1,23 @@
+[package]
+name = "hf-walkers"
+version = "0.9.2"
+edition = "2021"
+description = "HighFleet (Steam 1.163): leg parts drive strategic map speed, walkers spawn on the ground in battle, with a configurable dependency part (MDL_WALKER_GYRO)."
+license = "MIT"
+
+[lib]
+name = "hf_walkers"
+crate-type = ["cdylib"]
+
+[dependencies]
+highfleet-mod-api = { git = "https://github.com/logdot/Highfleet-Modloader.git", tag = "v4.0.0" }
+log = "0.4.28"
+patchy = { package = "patchy-rs", git = "https://github.com/logdot/patchy-rs.git", tag = "v0.1.0" }
+serde = { version = "1.0.221", features = ["derive"] }
+serde_json = "1.0.144"
+windows-sys = { version = "0.61", features = [
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_UI_Input_KeyboardAndMouse",
+] }
