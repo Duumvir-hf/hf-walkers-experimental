@@ -1,0 +1,248 @@
+# Phase 4: a 3D-looking, leg-driven gait (design draft)
+
+Status: design discussion, 2026-12-05.
+Nothing here is implemented; the active build is phase 1 only (ground spawn).
+This page is the authority for the phase-4 design until code exists.
+
+## The brief
+
+A full 3D-looking gait.
+Every leg is a "Г" (thigh + calf at ninety degrees), and the right-side legs mirror the left.
+The ship should look like it has **four legs in 3D and two in 2D**: every visible leg is duplicated
+on a lower visual layer, so each leg part exists twice.
+The duplicates are designated manually (right/left, front/back, thigh/calf).
+The ship must move **through the legs' motion and their contact with the ground**, not through a
+separate force or a teleport.
+
+## What the engine already gives us
+
+The battle ship part and joint model is documented in
+`hf_notes/docs/findings/physics/landing-legs.md`; the short version:
+
+* A leg is two parts (thigh + calf), each a free `Body` with its own b2 body, master `GlobalNode_`.
+* A leg has, per articulation, a **revolute** joint (`Joint.m_type = 1`) and a **distance strut**
+  (`m_type = 0`, b2 distance joint, frequency 10, damping 10), both serialized in the ship design.
+  The walker design has exactly this: hip revolute + hip strut, knee revolute + knee strut.
+* The revolute motors are **passive until commanded**.
+  The gear state machine (`creatureLogic`, leg case) drives them with `Joint_SetMotor(joint, ±0.5,
+  m_mdl_leg_force)` and stops them within 0.1 rad of the target; the strut frequency/length is
+  written on arrival.
+  That is the model a gait controller should reuse.
+* **A ship's own parts never collide with each other** (`ShouldCollide`: same owner group, and
+  parent/child/grandparent pairs, are rejected).
+  Two legs can therefore occupy the same 2D position without fighting; they only see the ground,
+  the enemy and shell contacts.
+  This is what makes a real four-leg rig possible in a 2D physics world.
+* **Depth is a render field, not collision.** `Body.m_z` (`+0x90c`) is inherited and multiplied
+  down the master chain; `Body_ProjectPointToScreen` divides by it and `Body_UpdateRenderTransform`
+  scales by it, so a larger z draws the part smaller and closer to the screen centre (behind).
+  Vanilla background art already uses it (`m_z=1.1` crowd, `m_z=1.2` rock walls).
+  `m_stage` (`+0x8d8`) is *not* depth; it is a sprite/stage condition.
+* Mounting is data: a leg pin is a `Slot` (`m_type` 274 on the leg's hip, 282 on the knee), the
+  block provides grid slots, and the joint set (`shiftA/shiftB`, limits, reference, motor) lives in
+  the design's `Joint` objects.
+  A second leg per hip is a second set of joints, not a new physics feature.
+
+## The rig
+
+Four physical legs, two per visible position:
+
+| role | segments | depth | gait phase |
+|---|---|---|---|
+| front near | thigh + calf | `z = 1.0` | 0.0 |
+| front far | thigh + calf | `z = 1.06` | 0.5 |
+| rear near | thigh + calf | `z = 1.0` | 0.5 |
+| rear far | thigh + calf | `z = 1.06` | 1.0 (wraps to 0.0) |
+
+That is eight leg parts.
+Both copies are **real legs**: the same exact leg pieces, the same 2D hip and foot positions as
+their twin, their own b2 bodies, revolute motors and struts, and both push the hull through the
+ground.
+"Physical" here means nothing more than that; the far copy is not offset in the plane.
+Their only differences are the render depth (`m_z`, purely visual: it is read by the projection and
+scale in `Body_UpdateRenderTransform`, never by collision) and their gait timers.
+Because own parts do not collide, the coincident bodies are free to be in different gait phases;
+the gait, not the solver, separates them in time and in the image.
+
+Recommended gait: a **diagonal trot**.
+Divide one step cycle into phases 0..1.
+Front-near and rear-far get phase 0; front-far and rear-near get phase 0.5.
+Each leg is in stance for the first ~55-60 % of its phase (foot planted) and in swing for the rest.
+
+```text
+phase   0.0        0.1        0.5        0.6        1.0
+FN      |==== stance ====|---- swing ----|
+FF      |---- swing ----|==== stance ====|
+RN      |---- swing ----|==== stance ====|
+RF      |==== stance ====|---- swing ----|
+```
+
+At every moment the body is carried by a **diagonal pair**, one foot at the front and one at the
+rear (FN+RF, then FF+RN), which is what keeps a four-legged animal stable.
+Because the duty factor is above 0.5 there is a short double-support overlap when the pairs swap,
+so the hull never balances on one foot.
+In a side view the two visible (near) legs, FN and RN, are half a cycle apart and alternate; the far
+pair does the same, half a cycle out of phase, so the silhouette reads as four legs in a trot.
+The body rises slightly as a pair takes the load and falls as it pushes off, twice per cycle; that
+bob can be tuned with the stance knee.
+A four-beat walk (always three feet down, slower, more code) and a bound (front pair together) are
+possible later; the trot is the cheapest convincing pattern.
+
+Depth is authored as `m_z` on the far thigh and calf prototypes (or written by the mod at battle
+start, since the design save does not carry `m_z`).
+Do **not** move the far legs' 2D position to fake depth: it would change their contacts.
+
+## Mounting two legs per hip
+
+The current walker mounts one leg per `MDL_FERMA2X2_01` block.
+The block already carries several grid slots; a leg pins by its hip slot (274) and the editor
+creates the revolute + strut set.
+First data experiment: place two legs on one block in the editor and inspect the saved `Joint`
+list.
+If both attach, no new part is needed.
+If the editor refuses the second leg, add a mount block: clone the ferma, give it two hip pins (a
+second 274/282 slot pair at a small offset), and let each pin take one leg.
+This is `parts.seria` authoring, not code.
+
+The duplicate legs should be **designated manually**, because the engine cannot classify a leg
+reliably once legs may have a different number of joints (a two-joint Г leg, a three-joint leg with a
+claw) and because both copies use the same prototypes.
+The unit of designation is the **leg assembly**, not the part.
+
+Proposed editor interaction: in the shipyard, right-click a leg assembly (any joint body) and the mod
+cycles that assembly through its available behaviors instead of the vanilla part pick.
+Four behaviors: front-near, front-far, rear-near, rear-far.
+The segment roles follow from the chain, from the hip outward: thigh, calf, claw.
+That handles two- and three-joint legs with no per-part tagging.
+The far behaviors are the same leg pieces with `m_z` applied at battle start; nothing about their
+data differs except the tag and the gait phase.
+
+Persistence: the tag should live in a serialized Body field the leg logic does not use.
+`logicI1..I4` (`+0x3e0..+0x3ec`) are written by the design serializer (`m_logic_i1..i4`) and the leg
+state machine only reads `logicState` (`+0x3cc`), so `logicI1` is the candidate.
+First data test: set it in the shipyard, save the design, and confirm the value is written to the
+`.seria` and survives a reload.
+If the editor does not preserve it, fall back to a sidecar keyed by the design name and part id.
+
+Right-click currently picks up the whole assembly (or the ship, when the leg is mounted), so the
+cycle should either use a modifier (for example Alt+right-click) or only replace the pick when the
+cursor is over a leg and leave vanilla selection everywhere else.
+Which one is preferable is an open decision.
+
+## The gait controller (mod side)
+
+Per physics frame, for each leg chain of the player's ship:
+
+1. Read the hip world position and the two body angles, and the current joint angles
+   (`b2RevoluteJoint_GetJointAngle`, or the body angles minus the joint reference).
+2. Run the gait clock: phase per leg, stance or swing.
+3. Build the foot target:
+   * stance: the planted world point, fixed; the hip rides over it;
+   * swing: interpolation from the old plant to the new plant with a lift arc.
+4. Solve the two-link IK for the hip and knee angles (knee-up branch), then convert to joint angles
+   with each joint's `m_angle_reference`.
+5. Drive each revolute with `Joint_SetMotor(joint, clamp(kp * error, ±max_speed), torque)`, where
+   torque is the leg's `m_mdl_leg_force` times a configurable scale.
+   Stop the motor at the target (like the gear logic).
+6. Servo the strut: set its b2 length (`b2DistanceJoint +0xa4`) and `Joint.m_length` to the IK's
+   hip-calf distance, or soften its frequency, so it assists the pose instead of fighting the
+   motors.
+7. Speed comes from A/D through the stride and cadence, not from a velocity write.
+   The hull accelerates only because the stance feet push against the ground.
+   A/D held sets the target speed (the easier of the two options); releasing it runs the gait down to
+   a stand by finishing the current step, not by freezing the legs mid-air.
+
+Body height and pitch are held by the stance legs: the foot targets are placed so the hull settles
+at `spawn_clearance`; the stance knee absorbs the difference.
+No body position, velocity or impulse is written by the controller once the gait runs; the phase-1
+spawn still places the ship once.
+
+Gates, as before: player ship only (`+0xbd4 == 0`), gear aggregate `+0xb48 == 3`, battle active.
+Toggling the gear hands the legs back to the game's state machine and stops the gait.
+AI walkers stay vanilla.
+
+## Damage and failure
+
+Legs are ordinary damageable parts.
+A destroyed thigh/calf breaks its chain; the controller drops that chain and keeps the rest walking,
+and the hull may sag.
+A hull with no intact leg chain falls back to a passive spawned pose.
+This is a consequence of the design, not extra code, but it needs a test.
+
+## Swing and the thigh lift
+
+The swing's "lift" is simply the hip revolute rotating the thigh upward, with the knee folding the
+calf in underneath; the foot rises by roughly `L_thigh * sin(hip lift)` plus whatever the knee fold
+adds.
+For a 30-50 unit leg, a 20-30 degree hip lift gives 10-25 units of foot clearance, which is enough.
+
+The motion itself is proven: the game's own gear state machine rotates the same joint with
+`Joint_SetMotor` in both directions, and the revolute is a normal motorised joint.
+Three things make it work in a gait:
+
+* **Limits.** The spawn snap places the deployed pose exactly on one revolute limit (that is what
+  `ShipLink_SnapBodyToAnchor` does with `m_cw`), so a swing that needs to go past that limit is
+  blocked.
+  The lift is fine when it moves away from the deployed limit (toward the folded one); a symmetric
+  swing around the stance pose needs the limits widened.
+  The robust plan is to rewrite the joint limits after the spawn, for the gait range, whatever the
+  authoring does.
+* **Struts.** The two distance joints (hip and knee) are 10 Hz springs that hold the deployed pose.
+  They must be length-servoed to the IK's anchor distance (or softened to a low frequency) every
+  frame, or they fight the lift and the leg barely moves.
+* **Torque and speed.** Lifting the leg is light work (the fast leg is about 1.5 % of the hull mass)
+  and the gear torque `m_mdl_leg_force` already swings it.
+  A faster stride needs a few times that torque and a motor speed well above the deploy's 0.5 rad/s.
+
+Two geometric limits matter:
+
+* The thigh must not swing so far up that it visibly clips the hull; own parts do not collide, so
+  this is a cosmetic choice of clearance and hip position.
+* The stance foot must stay within `L_thigh + L_calf` of the hip; with a two-link leg the reach
+  bounds the stride, so the rear of the stance is where the leg runs out of extension.
+
+## Risks and open engine questions
+
+* Motor strength: the leg torque in the vanilla gait is `m_mdl_leg_force` (400 for the fast leg).
+  Moving a 1.25 M hull through foot friction may need a multiple of that and a higher motor speed.
+  This is a tuning question, answered by the first probe.
+* Strut interference: the struts are stiff springs (10 Hz). They will resist the IK until their
+  length is servoed or their frequency is lowered.
+* Joint limits: the design's limits are the deploy/retract limits (e.g. [0, 1.5708]).
+  A gait needs a wider range; the mod must rewrite the b2 revolute limits (and the `Joint` fields
+  used when the b2 joint is recreated) after the spawn.
+* Foot friction: the leg fixtures use the default friction (0.6 in the logs). Slip decides whether
+  the gait moves the hull or just spins feet; ground contact and mass distribution will be measured.
+* Two legs at one hip: the editor's pinning behaviour is unverified (the first data experiment).
+* Render depth: `m_z` is confirmed for background art but not yet on a ship part; the first visual
+  probe writes it on a duplicate and checks the draw order/scale.
+
+## Staged plan
+
+1. **Data**: two legs on one block; save; verify two revolute + two strut joint sets in the design.
+2. **Depth probe**: duplicate one leg visually (or physically) with `m_z` 1.06 and confirm it draws
+   behind, scaled, without touching collision.
+3. **One-leg motor probe**: from the mod, drive one hip revolute to a target angle with a large
+   torque; log the joint angle, foot contact and hull movement.
+4. **IK probe**: one leg lifts and plants with the two-link IK, no hull translation.
+5. **Two-leg gait**: front/rear near pair walks with A/D; measure speed, slip and body height.
+6. **Four-leg gait**: add the far pair with the diagonal phases; tune torque, stride and depth.
+7. **Integration**: gear gate, damage fallback, map model untouched, release build.
+
+## Decisions
+
+Settled:
+
+1. Both copies are real legs at the same 2D position; only `m_z` (render) and the gait phase differ.
+2. Manual designation per leg assembly, cycled in the shipyard by right-clicking the assembly.
+   Segment roles follow the chain order, so two- and three-joint legs both work.
+3. First gait: the diagonal trot above.
+4. A/D held = walk at a target speed.
+
+Open:
+
+1. Right-click cycle: a modifier (for example Alt+right-click) or replacing the pick when a leg is
+   hovered?
+2. Does `logicI1` survive the design save (the first data test), or do we need a sidecar?
+3. Does the editor attach two legs to one block, or is a two-pin mount block needed?
+
