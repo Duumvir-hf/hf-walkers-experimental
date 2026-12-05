@@ -757,11 +757,7 @@ fn advance_ik(probe: &mut Probe, settings: &config::LiftProbe, dt: f32) {
         x: ik.start.x,
         y: ik.start.y - probe.lift,
     };
-    let target = match probe.phase {
-        Phase::Hold => lifted,
-        Phase::Lower => lerp(lifted, ik.start, 1.0 - progress),
-        _ => lerp(ik.start, lifted, progress),
-    };
+    let target = foot_target(ik.start, lifted, probe.phase, progress);
 
     let Some(pose) = ik_pose(probe, ik) else {
         finish(probe, &sample(probe), Outcome::LiftTimeout);
@@ -1024,6 +1020,18 @@ fn foot_point(part: usize) -> Option<Vec2> {
     point.y += half;
 
     Some(point)
+}
+
+/// Where the foot point should be in a given phase of the cycle.
+///
+/// The lift goes `start -> lifted`, the hold stays at `lifted`, and the lowering goes
+/// `lifted -> start`; the two ends have to meet the hold, or the target jumps at the transition.
+fn foot_target(start: Vec2, lifted: Vec2, phase: Phase, progress: f32) -> Vec2 {
+    match phase {
+        Phase::Hold => lifted,
+        Phase::Lower => lerp(lifted, start, progress),
+        _ => lerp(start, lifted, progress),
+    }
 }
 
 /// Drives one revolute toward an angle error.
@@ -1323,6 +1331,22 @@ mod tests {
         // Vanilla retract with cw clear is the negative motor speed, with cw set the positive one.
         assert_eq!(lift_direction(0), -1.0);
         assert_eq!(lift_direction(1), 1.0);
+    }
+
+    #[test]
+    fn the_foot_target_does_not_jump_between_phases() {
+        let start = Vec2 { x: 0.0, y: 10.0 };
+        let lifted = Vec2 { x: 0.0, y: -2.0 };
+
+        assert_eq!(foot_target(start, lifted, Phase::Lift, 0.0), start);
+        assert_eq!(foot_target(start, lifted, Phase::Lift, 1.0), lifted);
+        assert_eq!(foot_target(start, lifted, Phase::Hold, 0.0), lifted);
+        assert_eq!(foot_target(start, lifted, Phase::Lower, 0.0), lifted);
+        assert_eq!(foot_target(start, lifted, Phase::Lower, 1.0), start);
+
+        // Nothing in between snaps: every step is small.
+        let halfway = foot_target(start, lifted, Phase::Lift, 0.5);
+        assert!((halfway.y - 4.0).abs() < 1e-5, "{halfway:?}");
     }
 
     #[test]
