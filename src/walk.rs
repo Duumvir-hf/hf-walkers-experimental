@@ -428,6 +428,8 @@ struct Report {
     stance: bool,
     /// A stance whose plant is not on the terrain: the motors are off and the leg just hangs.
     passive: bool,
+    /// Why the leg is passive (`None` when it is driven).
+    passive_reason: Option<&'static str>,
     /// The leg is left exactly as the gear deployed it (the single-leg diagnosis).
     idle: bool,
     foot: Vec2,
@@ -503,14 +505,27 @@ fn drive(
     }
     leg.stance = stance;
 
-    // A stance can only carry the hull when its foothold really sits on the terrain. With the feet
-    // in the air (a rig on stilts, a leg that cannot reach) a stance command would just tumble the
-    // hull, so such a leg is left alone.
+    // A stance can only carry the hull when its foothold really sits on the terrain **and** the leg
+    // can still reach it. With the feet in the air (a rig on stilts), or a plant further than the
+    // leg's `l1 + l2` (the hull rose after the plant was taken), a stance command would only
+    // straighten the leg against nothing and throw the hull, so such a leg is left hanging.
     let plant_ground = gait::ground_under(leg.plant.x);
-    let planted =
+    let on_terrain =
         plant_ground.is_finite() && plant_ground - leg.plant.y <= settings.stance_grip_gap;
-    // A stance that is not on the terrain cannot carry the hull and must not drive the leg.
-    let passive = stance && !planted;
+    let hip_now = gait::hip_point(leg.assembly).unwrap_or(leg.plant);
+    let reach_now = leg.ik.l1 + leg.ik.l2;
+    let in_reach = reach_now > 0.0 && gait::distance(hip_now, leg.plant) <= reach_now;
+    let planted = on_terrain && in_reach;
+    let passive_reason = if !stance {
+        None
+    } else if !on_terrain {
+        Some("plant off the ground")
+    } else if !in_reach {
+        Some("plant out of reach")
+    } else {
+        None
+    };
+    let passive = passive_reason.is_some();
 
     let target = if stance {
         // The stance pulls the hull over the planted foot: its foot target slides behind the plant
@@ -540,6 +555,7 @@ fn drive(
     let mut report = Report {
         stance,
         passive,
+        passive_reason,
         target,
         phase,
         corner: leg.corner,
@@ -957,7 +973,7 @@ fn log_frame(walk: &Walk, report: &[Report], held: Option<f32>) {
             continue;
         }
         let what = if leg.passive {
-            "passive".to_owned()
+            format!("passive ({})", leg.passive_reason.unwrap_or("not driven"))
         } else if leg.stance {
             "stance".to_owned()
         } else {
