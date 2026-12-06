@@ -714,6 +714,32 @@ This separates the two remaining failure classes:
   (several pins + pulls at once) is what is destabilizing it, and the fix is in the stance logic or
   the gains, not the leg model.
 
+### The frame probe (0.1 s)
+
+The frame line is now a trace, meant to be read as a sequence rather than a snapshot
+(`gait.log_interval: 0.1` in the test config). Per driven leg:
+
+```text
+hip (x, y)  a1 <world thigh deg>  a2 <world calf deg>  j1 <revolute deg>  j2 <revolute deg>
+aim <commanded world thigh/calf deg>  foot (x, y)  v (vx, vy)  -> <target>  err  clr
+thigh <raw>-><clamped>  calf <raw>-><clamped>  hull <delta>  reach
+```
+
+and the hull tail:
+
+```text
+hull (x, y)  v (vx, vy)  angle <frame deg>  ground <y>  moved <x since arming>
+```
+
+Idle legs (see `gait.active_leg`) print `| N idle` only.
+
+How to read it: `a1/a2` are where the leg **is**, `aim` is where the servo is **told** to put it,
+`j1/j2` are the two revolute angles the physics sees (they should follow `a1 - hull` and
+`a2 - a1`). A leg whose thigh runs 90 degrees down "under the ship" shows up as `a1` and `aim`
+near -90/+90 with `j1` following; if `aim` is down but `a1` is not, the motor is not moving the
+leg; if both are down while the target is below the hip, the leg is simply obeying a bad plant.
+The hull `v`/`angle` columns say whether the leg's motion moved the ship or only itself.
+
 ## Damage and failure
 
 Legs are ordinary damageable parts.
