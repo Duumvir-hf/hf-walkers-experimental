@@ -56,9 +56,18 @@ pub(crate) fn tick(config: &'static Config, dt: f32) {
     let settings = &config.lift_probe;
 
     let Some(creature) = gait::last_player_walker() else {
-        *RUN.lock().unwrap_or_else(|error| error.into_inner()) = None;
+        // The walker is gone (battle over, gear up, dead): release the motor while its joint is
+        // still the one this run was driving, then forget the run.
+        release(true);
         return;
     };
+
+    // Every write waits for the battle ground: on the squad card and during the parachute drop the
+    // ship sits far above the terrain, and the joints of a pre-battle ship are about to be replaced.
+    if !crate::walk::on_ground(creature) {
+        release(true);
+        return;
+    }
 
     let mut run = RUN.lock().unwrap_or_else(|error| error.into_inner());
     if !matches!(run.as_ref(), Some(sweep) if sweep.creature == creature) {
@@ -68,7 +77,30 @@ pub(crate) fn tick(config: &'static Config, dt: f32) {
     let Some(sweep) = run.as_mut() else {
         return;
     };
+
+    // The ship can be re-spawned with new joint objects while the run is alive; a joint that is no
+    // longer one of this creature's assemblies must not be written again.
+    let index = sweep.index.min(sweep.steps.len().saturating_sub(1));
+    if !gait::owns_joint(creature, sweep.steps[index].joint) {
+        // Do not touch the old joint: it may already be freed.
+        *run = None;
+        return;
+    }
+
     advance(sweep, settings, dt);
+}
+
+/// Stops the run: zero the current joint's motor (when it is still safe to touch it) and forget.
+fn release(stop_motor: bool) {
+    let mut run = RUN.lock().unwrap_or_else(|error| error.into_inner());
+    if stop_motor {
+        if let Some(sweep) = run.as_ref() {
+            if let Some(step) = sweep.steps.get(sweep.index) {
+                gait::set_motor(step.joint, 0.0, 0.0);
+            }
+        }
+    }
+    *run = None;
 }
 
 /// Builds the joint list: every assembly's hip, then its knee.

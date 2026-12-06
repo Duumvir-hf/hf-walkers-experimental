@@ -367,12 +367,10 @@ The test is now a **rate**: slower than 10 % of the commanded motor speed for 0.
 
 The first build that moves the hull. Two legs, half a cycle apart, and **A/D** for the direction.
 
-* **Which legs:** a **designated** leg (its thigh part name listed in `gait.legs`, value `a` or `b`)
-  walks with its group's phase and only designated legs walk; the group is the **diagonal pair**
-  (front-left + rear-right, or front-right + rear-left), so opposing legs are named together and a
-  group can hold any number of legs. Without designation the legs are picked by hip position: up to
-  two per hip (near and far copy), with the diagonal pairs in phase, and a two-leg walker gets one per
-  hip, half a cycle apart. The clones are recognised by sharing a hip position within 2 units.
+* **Which legs:** a **designated** leg (its part carries an editor tag in `m_logic_i1`) walks, and
+  its corner sets the phase; an untagged leg is picked and phased by hip position (the two legs at
+  one hip are the near and far copy of one visible leg, the diagonal pairs share a phase, and a
+  two-leg walker gets one leg per hip, half a cycle apart). The clones are recognised by sharing a hip position within 2 units.
   At arming the log lists every thigh it found (`trot found <oid> at hip (x, y)`) so the names for
   the designation map are right there.
 * **The cycle:** `period` seconds per full cycle; a leg is planted for `duty` of it (0.55 by default,
@@ -496,7 +494,7 @@ What the next check has to answer:
 * `walk::designated_by_field` reads a leg's tag from its thigh, or from its calf when only the calfs
   are tagged; both parts of one leg are expected to carry the same corner.
   `FRONT_RIGHT` and `BACK_LEFT` get phase 0, `FRONT_LEFT` and `BACK_RIGHT` 0.5.
-  The `gait.legs` name map stays as the fallback for untagged ships, then the hip-position guess.
+  An untagged walker is picked and phased by hip position; the old `gait.legs` name map is gone.
 * **The corner also sets the plant.** The leg on the leading side of the hull for the walk direction
   plants `leading_step` strides ahead of its own hip, the trailing leg `trailing_step` (defaults
   `1.0` / `0.0`: the front foot reaches out past the nose, the rear foot comes down under its hip).
@@ -539,6 +537,10 @@ so a joint whose motor order is inverted shows up as a negative measured stroke.
   `+ commanded, moved <delta> deg (INVERTED)` when the joint went the other way; a final line lists
   every joint that turned against a positive command. A joint at a limit reports `moved +0.0`.
 * It never touches the hull: the motors and the joint angles only.
+* It **waits for the battle ground** (`walk::on_ground`, the same gate as the trot) and drops the run
+  the moment the walker changes or the ship is not standing, so it cannot drive the squad card or a
+  parachute drop. Before every write it re-checks that the joint is still one of the creature's
+  assemblies; a joint that a re-spawn replaced is never touched again (the 12-06 crash).
 
 ## Damage and failure
 

@@ -91,10 +91,10 @@ static WAITING_FOR: Mutex<usize> = Mutex::new(0);
 
 /// True when the hull and every leg hip sit close to the terrain under them.
 ///
-/// The trot pins its plants where the feet happen to be, so taking the model mid-air would pin
-/// every plant in the sky: the parachute drop, the pre-combat card and the strategic map all show
-/// the ship far above the terrain the battle will use.
-fn on_ground(creature: usize) -> bool {
+/// Every gait and probe write has to wait for this: the parachute drop, the pre-combat card and the
+/// strategic map all show the ship far above the terrain the battle will use, and a joint driven in
+/// those screens belongs to a ship that is about to be replaced.
+pub(crate) fn on_ground(creature: usize) -> bool {
     let Some(hull) = crate::battle::creature_world_point(creature) else {
         return false;
     };
@@ -138,7 +138,7 @@ pub(crate) fn tick(config: &'static config::Config, dt: f32) {
             }
             return;
         }
-        *run = arm(creature, settings);
+        *run = arm(creature);
     }
 
     let Some(walk) = run.as_mut() else {
@@ -428,7 +428,7 @@ fn drive(clock: f32, direction: f32, leg: &mut Leg, settings: &config::Gait, dt:
 }
 
 /// Builds the two legs (nothing is measured yet).
-fn arm(creature: usize, settings: &config::Gait) -> Option<Walk> {
+fn arm(creature: usize) -> Option<Walk> {
     for assembly in gait::assemblies(creature) {
         let oid = mem::oid(assembly.thigh).unwrap_or("?");
         let hip = gait::hip_point(assembly);
@@ -442,7 +442,7 @@ fn arm(creature: usize, settings: &config::Gait) -> Option<Walk> {
         );
     }
 
-    let picked = pick_legs(creature, settings);
+    let picked = pick_legs(creature);
     if picked.len() < 2 {
         complaint("the trot needs two legs at different x; this walker has fewer");
         return None;
@@ -560,20 +560,12 @@ fn take_models(walk: &mut Walk) -> bool {
 ///
 /// The editor designation is authoritative: a leg part's `m_logic_i1` names its corner, and the
 /// corner fixes the diagonal phase (`FRONT_RIGHT` with `BACK_LEFT`, the other diagonal half a cycle
-/// later). Without a designation the old paths still work: the `gait.legs` name map, then the hip
-/// positions.
-fn pick_legs(creature: usize, settings: &config::Gait) -> Vec<(Assembly, f32, Option<Corner>)> {
+/// later). An untagged walker is picked and phased by hip position.
+fn pick_legs(creature: usize) -> Vec<(Assembly, f32, Option<Corner>)> {
     let all = gait::assemblies(creature);
     if let Some(picked) = designated_by_field(&all) {
         log::info!("hf_walkers: trot legs come from the editor designation");
         return picked;
-    }
-
-    if !settings.legs.is_empty() {
-        if let Some(picked) = designated(&all, settings) {
-            return picked;
-        }
-        complaint("gait.legs names no thigh the walker has; picking by position");
     }
 
     positioned(&all)
@@ -608,29 +600,6 @@ fn designated_by_field(all: &[Assembly]) -> Option<Vec<(Assembly, f32, Option<Co
             continue;
         };
         picked.push((*assembly, corner.phase(), Some(corner)));
-    }
-
-    (!picked.is_empty()).then_some(picked)
-}
-
-/// The legs whose thigh part name is listed in `gait.legs`, each in its group.
-fn designated(
-    all: &[Assembly],
-    settings: &config::Gait,
-) -> Option<Vec<(Assembly, f32, Option<Corner>)>> {
-    let mut picked: Vec<(Assembly, f32, Option<Corner>)> = Vec::new();
-    for assembly in all {
-        let Some(oid) = mem::oid(assembly.thigh) else {
-            continue;
-        };
-        let Some((_, group)) = settings
-            .legs
-            .iter()
-            .find(|(name, _)| name.eq_ignore_ascii_case(oid))
-        else {
-            continue;
-        };
-        picked.push((*assembly, group.offset(), None));
     }
 
     (!picked.is_empty()).then_some(picked)

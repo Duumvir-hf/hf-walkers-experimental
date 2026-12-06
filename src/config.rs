@@ -294,27 +294,6 @@ impl Default for Config {
     }
 }
 
-/// The two alternating diagonal groups of a trot.
-///
-/// The opposing legs walk together: group `a` is one diagonal (front-left + rear-right), group `b`
-/// the other, half a cycle later.
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
-pub(crate) enum LegGroup {
-    A,
-    B,
-}
-
-impl LegGroup {
-    /// The group's phase offset in the cycle.
-    pub(crate) fn offset(self) -> f32 {
-        match self {
-            Self::A => 0.0,
-            Self::B => 0.5,
-        }
-    }
-}
-
 /// The near-pair trot: two legs alternate stance and swing, and A/D set the direction.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(default, deny_unknown_fields)]
@@ -376,12 +355,6 @@ pub(crate) struct Gait {
     pub(crate) stance_pin: bool,
     /// Delay between two log lines, in game seconds.
     pub(crate) log_interval: f32,
-    /// Leg designation: thigh part name -> diagonal group.
-    ///
-    /// When any leg is named here, only the named legs walk and each takes its group's phase
-    /// (`a` and `b` are half a cycle apart); otherwise the legs are picked and phased by hip
-    /// position. Several legs may share a group.
-    pub(crate) legs: HashMap<String, LegGroup>,
 }
 
 impl Default for Gait {
@@ -406,7 +379,6 @@ impl Default for Gait {
             stance_pull: 5.0,
             stance_pin: true,
             log_interval: 0.5,
-            legs: HashMap::new(),
         }
     }
 }
@@ -789,15 +761,6 @@ mod tests {
         assert!(config.legs.contains_key("MDL_LEG_WALKER_FAST"));
         assert!(config.legs.contains_key("MDL_LEG_WALKER_HEAVY"));
         assert!(config.mass_per_leg_force > 0.0);
-    }
-
-    #[test]
-    fn the_two_groups_are_half_a_cycle_apart() {
-        assert_eq!(LegGroup::A.offset(), 0.0);
-        assert_eq!(LegGroup::B.offset(), 0.5);
-
-        let group: LegGroup = serde_json::from_str("\"b\"").unwrap();
-        assert_eq!(group, LegGroup::B);
     }
 
     #[test]

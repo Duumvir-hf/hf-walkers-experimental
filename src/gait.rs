@@ -352,6 +352,13 @@ pub(crate) fn last_player_walker() -> Option<usize> {
 /// Starts the probe on one leg of the player's walker.
 fn arm(config: &'static config::Config) -> Option<Probe> {
     let creature = last_player_walker()?;
+
+    // Never drive a pre-battle ship: the squad card and the parachute drop put it far above the
+    // terrain, and the joints it shows are replaced when the battle really spawns it.
+    if !crate::walk::on_ground(creature) {
+        return None;
+    }
+
     let wanted = config.lift_probe.leg as usize;
 
     let assemblies = assemblies(creature);
@@ -721,6 +728,17 @@ pub(crate) fn assemblies(creature: usize) -> Vec<Assembly> {
     }
 
     found
+}
+
+/// True when `joint` is still one of the creature's live hip or knee revolutes.
+///
+/// The probes hold joint pointers across frames; a re-spawned ship has new joints, so a stale one
+/// must never be written again.
+pub(crate) fn owns_joint(creature: usize, joint: usize) -> bool {
+    joint != 0
+        && assemblies(creature)
+            .iter()
+            .any(|assembly| assembly.hip == joint || assembly.knee == joint)
 }
 
 /// Advances the probe by one physics frame in IK mode: the foot point follows a straight lift and
