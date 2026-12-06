@@ -293,6 +293,10 @@ fn tick() {
     if !config.lift_probe.enabled {
         return;
     }
+    if config.lift_probe.mode == Mode::Sweep {
+        crate::sweep::tick(config, dt);
+        return;
+    }
 
     let mut run = RUN.lock().unwrap_or_else(|error| error.into_inner());
 
@@ -379,7 +383,7 @@ fn arm(config: &'static config::Config) -> Option<Probe> {
     // The IK model is only meaningful once the leg exists; a leg whose pins cannot be read falls
     // back to the hip stroke, which needs no geometry at all.
     let ik = match config.lift_probe.mode {
-        Mode::Hip => None,
+        Mode::Hip | Mode::Sweep => None,
         Mode::Ik => match ik_model(assembly) {
             Some(model) => Some(model),
             None => {
@@ -912,12 +916,6 @@ pub(crate) fn hip_point(assembly: Assembly) -> Option<Vec2> {
     local_to_world(assembly.thigh, shift)
 }
 
-/// The point the solver is putting on the target, for the log lines.
-pub(crate) fn controlled_foot(ik: Ik, hip: Vec2, a1: f32, a2: f32) -> Vec2 {
-    let knee = offset(hip, polar(ik.l1, a1 + ik.theta0));
-    offset(knee, polar(ik.l2, a2 + ik.phi0))
-}
-
 /// Solves the two-link leg for a foot target.
 ///
 /// `theta0` is the knee pin's direction relative to the thigh's angle and `phi0` the foot point's
@@ -1025,6 +1023,29 @@ pub(crate) fn body_angle(part: usize) -> Option<f32> {
     // SAFETY: the b2 body was just proved readable.
     let angle = unsafe { mem::read_f32(b2 + B2_BODY_ANGLE) };
     angle.is_finite().then_some(angle)
+}
+
+/// Teleports a part so its foot point sits exactly on `plant`.
+///
+/// This is the hard half of the grip: zeroing the velocity only damps the creep, while moving the
+/// body back every frame pins the foot to the ground the way a temporary joint would, without
+/// creating a joint for the game to tear down. The reaction goes through the leg's own joints, so
+/// the hull is what has to move.
+pub(crate) fn pin_foot(part: usize, plant: Vec2) -> bool {
+    let Some(world) = battle::world_point(part) else {
+        return false;
+    };
+    let Some(foot) = foot_point(part) else {
+        return false;
+    };
+    let (dx, dy) = (plant.x - foot.x, plant.y - foot.y);
+    if !dx.is_finite() || !dy.is_finite() {
+        return false;
+    }
+
+    // SAFETY: the part belongs to the probed creature and has its own b2 body.
+    unsafe { battle::move_body(part, world.x + dx, world.y + dy) };
+    true
 }
 
 /// Zeroes a part's b2 velocity, so a planted foot stays where it is planted.
@@ -1256,7 +1277,7 @@ pub(crate) fn set_strut_frequency(joint: usize, hertz: f32) {
 }
 
 /// The relative joint angle of a revolute, or `NaN` when its b2 joint is not there yet.
-fn joint_angle(joint: usize) -> f32 {
+pub(crate) fn joint_angle(joint: usize) -> f32 {
     if !mem::readable(joint + JOINT_B2, 8) {
         return f32::NAN;
     }

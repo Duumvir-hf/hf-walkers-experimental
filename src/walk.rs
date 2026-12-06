@@ -52,8 +52,6 @@ struct Leg {
     offset: f32,
     /// The editor designation's corner, when the leg has one.
     corner: Option<Corner>,
-    /// The thigh's world angle at the moment the foot planted, for the stance push.
-    stance_a1: Option<f32>,
     /// Last frame's stance flag, for the transitions.
     stance: bool,
     /// The strut frequency the deployed pose had, restored while this leg carries the hull.
@@ -294,8 +292,6 @@ struct Report {
     error: f32,
     phase: f32,
     corner: Option<Corner>,
-    /// The stance push's angle error in degrees, `0` while swinging.
-    push: f32,
 }
 
 /// Moves one leg: pick the target for its phase, solve the IK, drive both joints.
@@ -307,7 +303,6 @@ fn drive(clock: f32, direction: f32, leg: &mut Leg, settings: &config::Gait, dt:
     if stance && !leg.stance {
         // The swing just planted.
         leg.plant = leg.to;
-        leg.stance_a1 = None;
     } else if !stance && leg.stance {
         // The stance just lifted: the next plant is ahead of where the hip is now.
         leg.from = leg.plant;
@@ -337,7 +332,16 @@ fn drive(clock: f32, direction: f32, leg: &mut Leg, settings: &config::Gait, dt:
     leg.stance = stance;
 
     let target = if stance {
-        leg.plant
+        // The stance pulls the hull over the planted foot: its foot target slides behind the plant
+        // as the stance progresses, so the leg has to work against it. With the foot pinned, the
+        // leg cannot reach the target by moving the foot, so the servo moves the hull instead.
+        // A front leg (foot ahead of its hip) shortens and pulls; a rear leg (foot under its hip)
+        // extends and pushes; both move the hull toward the walk direction.
+        let progress = (phase / duty).clamp(0.0, 1.0);
+        Vec2 {
+            x: leg.plant.x - direction * settings.stance_pull * progress,
+            y: leg.plant.y,
+        }
     } else {
         // Eased in time as well as in space, so the foot leaves and meets the ground with no
         // vertical speed; a linear swing slams the foot down at the plant and that impulse tips
@@ -373,9 +377,22 @@ fn drive(clock: f32, direction: f32, leg: &mut Leg, settings: &config::Gait, dt:
     let Some(pose) = gait::ik_pose(leg.assembly, leg.ik) else {
         return report;
     };
+    let Some((a1, a2)) = gait::solve_ik(
+        pose.hip,
+        target,
+        leg.ik.l1,
+        leg.ik.l2,
+        leg.ik.theta0,
+        leg.ik.phi0,
+        pose.a1,
+    ) else {
+        return report;
+    };
 
-    let push = settings.stance_push_degrees.to_radians();
-    let torque = gait::leg_torque(leg.assembly.thigh) * settings.torque_scale;
+    // A PD servo: the angle error moves the joint, the joint's own speed brakes it. Without the
+    // brake the hull bounces around the target instead of settling onto its legs.
+    let thigh = gait::wrap_angle(a1 - pose.a1);
+    let calf = gait::wrap_angle(a2 - pose.a2) - thigh;
     let (omega1, omega2) = if dt > 0.0 {
         (
             gait::wrap_angle(pose.a1 - leg.last_a1) / dt,
@@ -387,52 +404,23 @@ fn drive(clock: f32, direction: f32, leg: &mut Leg, settings: &config::Gait, dt:
     leg.last_a1 = pose.a1;
     leg.last_a2 = pose.a2;
 
-    if stance && settings.stance_push_degrees > 0.0 {
-        // The clamped leg is the motor of the step: its thigh is driven a little behind the angle
-        // it landed at, and with the foot held the joint has to rotate the hull forward over it.
-        // The knee is left loose, so it yields instead of fighting the hull.
-        let touchdown = *leg.stance_a1.get_or_insert(pose.a1);
-        let wanted = gait::wrap_angle(touchdown + direction * push);
-        let error = gait::wrap_angle(wanted - pose.a1);
-        let rate = settings.servo_gain * error - settings.servo_damping * omega1;
-        gait::drive_joint(leg.assembly.hip, rate, torque, settings.servo_speed);
-        gait::set_motor(leg.assembly.knee, 0.0, 0.0);
-        report.push = error.to_degrees();
-        report.foot = gait::controlled_foot(leg.ik, pose.hip, pose.a1, pose.a2);
-    } else {
-        let Some((a1, a2)) = gait::solve_ik(
-            pose.hip,
-            target,
-            leg.ik.l1,
-            leg.ik.l2,
-            leg.ik.theta0,
-            leg.ik.phi0,
-            pose.a1,
-        ) else {
-            return report;
-        };
+    let torque = gait::leg_torque(leg.assembly.thigh) * settings.torque_scale;
+    let hip_rate = settings.servo_gain * thigh - settings.servo_damping * omega1;
+    let knee_rate = settings.servo_gain * calf - settings.servo_damping * (omega2 - omega1);
+    gait::drive_joint(leg.assembly.hip, hip_rate, torque, settings.servo_speed);
+    gait::drive_joint(leg.assembly.knee, knee_rate, torque, settings.servo_speed);
 
-        // A PD servo: the angle error moves the joint, the joint's own speed brakes it. Without the
-        // brake the hull bounces around the target instead of settling onto its legs.
-        let thigh = gait::wrap_angle(a1 - pose.a1);
-        let calf = gait::wrap_angle(a2 - pose.a2) - thigh;
-        let hip_rate = settings.servo_gain * thigh - settings.servo_damping * omega1;
-        let knee_rate = settings.servo_gain * calf - settings.servo_damping * (omega2 - omega1);
-        gait::drive_joint(leg.assembly.hip, hip_rate, torque, settings.servo_speed);
-        gait::drive_joint(leg.assembly.knee, knee_rate, torque, settings.servo_speed);
-
-        report.foot = gait::controlled_foot(leg.ik, pose.hip, a1, a2);
-    }
+    report.foot = gait::foot_point(leg.assembly.calf).unwrap_or_default();
     report.error = gait::distance(report.foot, target);
 
-    // A planted foot must not creep with the hull: zero the calf's velocity every frame, so the
-    // hull has to rotate over the held foot instead of sliding over it. The swing releases it.
-    // A pushing stance grips the foot even before the servo has reached it, or the push would
-    // simply drag the foot along.
-    let grip = settings.stance_grip
-        && stance
-        && (settings.stance_push_degrees > 0.0 || report.error <= settings.stance_grip_gap);
-    if grip {
+    // A planted foot must not creep with the hull. The velocity freeze damps it; the position pin
+    // holds the foot point on the plant outright, which is what turns the stance servo into a pull
+    // on the hull instead of a slide of the foot. The swing releases it.
+    let gap = gait::distance(report.foot, leg.plant);
+    if stance && settings.stance_grip && gap <= settings.stance_grip_gap {
+        if settings.stance_pin {
+            gait::pin_foot(leg.assembly.calf, leg.plant);
+        }
         gait::hold_body(leg.assembly.calf);
     }
 
@@ -480,7 +468,6 @@ fn arm(creature: usize, settings: &config::Gait) -> Option<Walk> {
             to: Vec2 { x: 0.0, y: 0.0 },
             offset,
             corner,
-            stance_a1: None,
             stance: true,
             strut_hz_rest: 0.0,
             last_a1: 0.0,
@@ -747,7 +734,7 @@ fn log_frame(walk: &Walk, report: &[Report], held: Option<f32>) {
     );
     for (index, leg) in report.iter().enumerate() {
         let what = if leg.stance {
-            format!("stance push {:.0}deg", leg.push)
+            "stance".to_owned()
         } else {
             format!("swing {:.2}", leg.phase)
         };
@@ -770,8 +757,8 @@ fn log_setup(walk: &Walk, settings: &config::Gait) {
     let hull = crate::battle::creature_world_point(walk.creature);
     log::info!(
         "hf_walkers: trot armed on {:#x}: stride {:.1}, period {:.1} s, duty {:.2}, lift {:.1}, \
-         stance grip {} (gap {:.1}), steps lead/trail {:+.2}/{:+.2} of stride, stance push {:.0} deg, \
-         keys {}/{} (vk {}/{})",
+         stance grip {} (gap {:.1}), pin {}, steps lead/trail {:+.2}/{:+.2} of stride, \
+         stance pull {:.1}, keys {}/{} (vk {}/{})",
         walk.creature,
         settings.stride,
         settings.period,
@@ -779,9 +766,10 @@ fn log_setup(walk: &Walk, settings: &config::Gait) {
         settings.lift,
         if settings.stance_grip { "on" } else { "off" },
         settings.stance_grip_gap,
+        if settings.stance_pin { "on" } else { "off" },
         settings.leading_step,
         settings.trailing_step,
-        settings.stance_push_degrees,
+        settings.stance_pull,
         settings.left_key,
         settings.right_key,
         vk(settings.left_key.trim()),

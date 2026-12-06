@@ -198,6 +198,14 @@ unsafe fn set_body_position(body: usize, x: f32, y: f32) {
     unsafe { set(body, x, y) };
 }
 
+/// Moves a live part's physics body, keeping the game's own transform bookkeeping.
+///
+/// # Safety
+/// `body` must be a live body with its own b2 body.
+pub(crate) unsafe fn move_body(body: usize, x: f32, y: f32) {
+    unsafe { set_body_position(body, x, y) };
+}
+
 /// `Landscape_GroundHeightAt`, the level's own heightmap sample.
 ///
 /// # Safety

@@ -501,27 +501,44 @@ What the next check has to answer:
   plants `leading_step` strides ahead of its own hip, the trailing leg `trailing_step` (defaults
   `1.0` / `0.0`: the front foot reaches out past the nose, the rear foot comes down under its hip).
   An untagged leg keeps the old neutral half stride.
-* **The stance is now a thigh servo, not a foot servo.** `stance_push_degrees` (default 12) drives a
-  clamped leg's thigh that far behind the world angle it landed at; the foot is frozen, the knee is
-  left loose, so the joint has to rotate the hull forward over the held foot.
-  `0` restores the old behaviour exactly.
-  The reason is visible in the 20:40 log: a foot-position servo has no error once the foot is frozen
-  (the foot sits on its target), so it holds but can never push; the joint angle is the quantity that
-  has an error while the hull has not moved yet.
-  The stroke is roughly `leg length x push` in radians, so 12 deg on a 20-unit leg is about 4 units
-  per stance.
+* **The stance works with a sliding foot target and a pinned foot.** `stance_pull` (default 5 units)
+  is how far the stance target slides behind the plant over one stance; the usual two-link IK servo
+  drives it. With the foot pinned to the plant by `stance_pin` (a teleport back every frame), the
+  leg cannot satisfy the servo by moving the foot, so the hull is what moves: a front leg (foot
+  ahead of its hip) shortens and pulls, a rear leg (foot under its hip) extends and pushes, and both
+  carry the hull toward the walk direction, which is exactly the split the user described.
+  `stance_pull: 0` gives the old foot-at-the-plant stance.
+  The lesson from the 12-06 build: a *thigh-angle* servo cannot do this, because with the knee free
+  the leg simply reconfigures (2 joints, 2 DOF, foot fixed = the hull does not have to move), and
+  with the foot left to a foot servo there is no error at all once the foot sits on its target.
+  The pin is what makes the leg's error become a force on the hull.
 
 Play check:
 
 * `trot found <oid> at hip (...); thigh <corner>, calf <corner>` prints the tags the mod reads.
 * `trot legs come from the editor designation` confirms the source.
-* `trot armed ...` prints `steps lead/trail`, `stance push` and the grip.
+* `trot armed ...` prints the steps, `pin`, `stance pull` and the grip.
 * `trot leg N (<corner> phase ...)` confirms the phase the corner produced.
-* Each frame, a stance leg prints `stance push Ndeg`: it should fall toward 0 as the hull moves.
-* Measure the hull's x over a full 2 s cycle against `stride` (10 units, i.e. 5 units/s).
-* If the hull does not move at all, raise `stance_push_degrees` first (the push is the stroke), and
-  lower `leading_step` if the leading plant is out of reach (the log's `err` shows it).
-* `stance_push_degrees: 0` is the A/B: same build, old stance servo.
+* Each frame, `err` is now the **real** foot's distance to its target (not the commanded point):
+  in stance it should sit around `stance_pull` early and grow through the stance; `clr` should stay
+  near 0 while pinned.
+* Measure the hull's x over a full 2 s cycle: target one `stride` (10 units, 5 u/s).
+* If the hull still slides instead of moving, the pin is the first suspect; if it moves but not
+  enough, raise `stance_pull` (it is the stroke) and check `leading_step` is reachable.
+* `stance_pull: 0` and `stance_pin: false` are the A/B (old stance).
+
+### Sweep probe (`lift_probe.mode = "sweep"`)
+
+Turns **every leg joint** 45 degrees and back, one at a time (hip then knee, assembly by assembly),
+so a joint whose motor order is inverted shows up as a negative measured stroke.
+
+* Uses the lift probe's config: `enabled` (the gait must be disabled; the gait wins when both are
+  on), `seconds` (nominal time of one 45-degree stroke, so the whole run is about
+  `8 joints x 2 x seconds`), `torque_scale`.
+* Lines: `sweep <i>/<n> <oid> <hip|knee>: start <angle> deg, turning +45 deg`, then
+  `+ commanded, moved <delta> deg (INVERTED)` when the joint went the other way; a final line lists
+  every joint that turned against a positive command. A joint at a limit reports `moved +0.0`.
+* It never touches the hull: the motors and the joint angles only.
 
 ## Damage and failure
 

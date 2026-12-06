@@ -47,7 +47,8 @@
 //!     "stance_grip_gap": 2.0,
 //!     "leading_step": 1.0,
 //!     "trailing_step": 0.0,
-//!     "stance_push_degrees": 12.0,
+//!     "stance_pull": 4.0,
+//!     "stance_pin": true,
 //!     "log_interval": 0.5
 //!   },
 //!   "legs": {
@@ -83,9 +84,10 @@
 //!   walking, `stance_grip` freezes a planted foot's b2 velocity so the hull moves over it instead of
 //!   sliding with it (`stance_grip_gap` is how far a foot may be from its plant and still count as
 //!   planted), `leading_step`/`trailing_step` are where the two legs of a group plant (in `stride`
-//!   units ahead of their own hips), `stance_push_degrees` is how far a clamped leg drives its thigh
-//!   behind the angle it landed at (the step's push; `0` keeps the old foot servo) and `log_interval`
-//!   is the delay between log lines.
+//!   units ahead of their own hips), `stance_pull` is how far a planted foot's target sits behind
+//!   its plant (the stance servo then pulls the hull over the pinned foot; `0` keeps the old
+//!   foot-at-the-plant stance), `stance_pin` teleports the foot back onto its plant every frame and
+//!   `log_interval` is the delay between log lines.
 //!
 //! * `verbose_logging` prints one line per walker and period with its ceiling, capacity and speed.
 //! * `start_sound` is the sample a walker fleet plays when it is ordered to move; vanilla's own
@@ -362,11 +364,16 @@ pub(crate) struct Gait {
     pub(crate) leading_step: f32,
     /// How far the trailing leg of a group plants ahead of its hip, in `stride` units.
     pub(crate) trailing_step: f32,
-    /// How far a clamped leg drives its thigh behind the angle it landed at, in degrees.
+    /// How far a leg's stance foot target sits behind its plant, in game units.
     ///
-    /// That is the step's push: with the foot held, the joint has to rotate the hull forward over
-    /// it. `0` leaves the old foot-position servo in charge of the stance.
-    pub(crate) stance_push_degrees: f32,
+    /// With the foot pinned to the plant the leg cannot reach that target by moving the foot, so
+    /// the servo pulls the hull forward over it instead. A front leg shortens and pulls, a rear leg
+    /// extends and pushes; `0` restores the old foot-at-the-plant stance.
+    pub(crate) stance_pull: f32,
+    /// Teleport a planted foot back onto its plant every frame, so the stance servo pulls the hull.
+    ///
+    /// The velocity freeze alone only damps the creep; the pin is the hard clamp.
+    pub(crate) stance_pin: bool,
     /// Delay between two log lines, in game seconds.
     pub(crate) log_interval: f32,
     /// Leg designation: thigh part name -> diagonal group.
@@ -394,9 +401,10 @@ impl Default for Gait {
             strut_hz: 1.0,
             stance_grip: true,
             stance_grip_gap: 2.0,
-            leading_step: 1.0,
+            leading_step: 0.5,
             trailing_step: 0.0,
-            stance_push_degrees: 12.0,
+            stance_pull: 5.0,
+            stance_pin: true,
             log_interval: 0.5,
             legs: HashMap::new(),
         }
@@ -412,6 +420,8 @@ pub(crate) enum Mode {
     Hip,
     /// Drive both joints so the foot point follows a straight lift and plant (the two-link IK).
     Ik,
+    /// Turn every leg joint 45 degrees and back, one at a time (the sweep probe).
+    Sweep,
 }
 
 /// The single-leg lift probe: one hip, one run, one log line per interval.
@@ -665,10 +675,10 @@ impl Config {
                     errors.push(format!("gait.{field}: {value} is not usable"));
                 }
             }
-            if !self.gait.stance_push_degrees.is_finite() || self.gait.stance_push_degrees < 0.0 {
+            if !self.gait.stance_pull.is_finite() || self.gait.stance_pull < 0.0 {
                 errors.push(format!(
-                    "gait.stance_push_degrees: {} is not usable",
-                    self.gait.stance_push_degrees
+                    "gait.stance_pull: {} is not usable",
+                    self.gait.stance_pull
                 ));
             }
             if self.gait.left_key.trim().is_empty() || self.gait.right_key.trim().is_empty() {

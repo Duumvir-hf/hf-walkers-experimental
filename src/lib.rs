@@ -23,6 +23,7 @@ mod mem;
 mod motion;
 mod patches;
 mod sound;
+mod sweep;
 mod walk;
 mod warning;
 

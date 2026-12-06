@@ -1,0 +1,237 @@
+//! The sweep probe: turn every leg joint 45 degrees and back, one joint at a time.
+//!
+//! It exists to expose a joint whose motor order is inverted. Each leg has two joints (hip and
+//! knee), and a leg on the mirrored side of the hull is built with mirrored joints, so commanding a
+//! positive motor speed can turn one joint the other way. The sweep drives +45 degrees at a fixed
+//! speed, logs how far the joint actually moved, then returns it and moves to the next joint.
+//!
+//! It runs on the same physics hook as the lift probe and is selected with
+//! `lift_probe.mode = "sweep"`. `seconds` is the nominal time of one 45-degree stroke, so the whole
+//! sequence takes `joints x 2 x seconds` plus the settles.
+
+use std::sync::Mutex;
+
+use crate::config::{Config, LiftProbe};
+use crate::gait;
+use crate::mem;
+
+/// How far one stroke turns the joint.
+const STROKE_DEGREES: f32 = 45.0;
+/// Time the joint rests before its stroke, so a freshly spawned pose has settled.
+const SETTLE_SECONDS: f32 = 0.3;
+/// A stroke has arrived this close to its mark (radians, about one degree).
+const ARRIVE_RADIANS: f32 = 0.02;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Phase {
+    Settle,
+    Up,
+    Down,
+    Done,
+}
+
+/// One joint to turn: the revolute, the part it drives and its name for the log.
+struct Step {
+    joint: usize,
+    part: usize,
+    kind: &'static str,
+}
+
+struct Sweep {
+    creature: usize,
+    steps: Vec<Step>,
+    index: usize,
+    phase: Phase,
+    start: f32,
+    phase_elapsed: f32,
+    /// Joints whose positive stroke moved them the other way.
+    inverted: Vec<String>,
+}
+
+static RUN: Mutex<Option<Sweep>> = Mutex::new(None);
+static LAST_COMPLAINT: Mutex<Option<&'static str>> = Mutex::new(None);
+
+/// Runs one physics frame of the sweep, or starts it on the newest player walker.
+pub(crate) fn tick(config: &'static Config, dt: f32) {
+    let settings = &config.lift_probe;
+
+    let Some(creature) = gait::last_player_walker() else {
+        *RUN.lock().unwrap_or_else(|error| error.into_inner()) = None;
+        return;
+    };
+
+    let mut run = RUN.lock().unwrap_or_else(|error| error.into_inner());
+    if !matches!(run.as_ref(), Some(sweep) if sweep.creature == creature) {
+        *run = arm(creature, settings);
+    }
+
+    let Some(sweep) = run.as_mut() else {
+        return;
+    };
+    advance(sweep, settings, dt);
+}
+
+/// Builds the joint list: every assembly's hip, then its knee.
+fn arm(creature: usize, settings: &LiftProbe) -> Option<Sweep> {
+    let mut steps = Vec::new();
+    for assembly in gait::assemblies(creature) {
+        steps.push(Step {
+            joint: assembly.hip,
+            part: assembly.thigh,
+            kind: "hip",
+        });
+        steps.push(Step {
+            joint: assembly.knee,
+            part: assembly.calf,
+            kind: "knee",
+        });
+    }
+
+    if steps.is_empty() {
+        complaint("the sweep probe found no leg joint to turn");
+        return None;
+    }
+
+    log::info!(
+        "hf_walkers: sweep probe on {creature:#x}: {} joint(s), {STROKE_DEGREES:.0} deg each, \
+         {:.2} s per stroke",
+        steps.len(),
+        settings.seconds
+    );
+
+    Some(Sweep {
+        creature,
+        steps,
+        index: 0,
+        phase: Phase::Settle,
+        start: f32::NAN,
+        phase_elapsed: 0.0,
+        inverted: Vec::new(),
+    })
+}
+
+/// One frame of the current joint's settle/up/down.
+fn advance(sweep: &mut Sweep, settings: &LiftProbe, dt: f32) {
+    if sweep.phase == Phase::Done {
+        return;
+    }
+
+    let total = sweep.steps.len();
+    let step = &sweep.steps[sweep.index];
+    let oid = mem::oid(step.part).unwrap_or("?");
+    let angle = gait::joint_angle(step.joint);
+    if !angle.is_finite() {
+        log::warn!(
+            "hf_walkers: sweep {}/{} {oid} {}: the joint angle is unreadable, skipping",
+            sweep.index + 1,
+            total,
+            step.kind
+        );
+        next(sweep);
+        return;
+    }
+
+    let speed = STROKE_DEGREES.to_radians() / settings.seconds.max(1e-3);
+    let torque = gait::leg_torque(step.part) * settings.torque_scale;
+    let guard = settings.seconds * 2.0 + 0.5;
+    sweep.phase_elapsed += dt;
+
+    match sweep.phase {
+        Phase::Settle => {
+            gait::set_motor(step.joint, 0.0, 0.0);
+            if sweep.phase_elapsed >= SETTLE_SECONDS {
+                sweep.start = angle;
+                sweep.phase = Phase::Up;
+                sweep.phase_elapsed = 0.0;
+                log::info!(
+                    "hf_walkers: sweep {}/{} {oid} {}: start {:.1} deg, turning +{STROKE_DEGREES:.0} \
+                     deg",
+                    sweep.index + 1,
+                    total,
+                    step.kind,
+                    angle.to_degrees()
+                );
+            }
+        }
+        Phase::Up => {
+            let delta = gait::wrap_angle(angle - sweep.start);
+            if delta.abs() >= STROKE_DEGREES.to_radians() - ARRIVE_RADIANS
+                || sweep.phase_elapsed >= guard
+            {
+                gait::set_motor(step.joint, 0.0, 0.0);
+                let inverted = delta < 0.0 && delta.abs() > ARRIVE_RADIANS;
+                log::info!(
+                    "hf_walkers: sweep {}/{} {oid} {}: + commanded, moved {:+.1} deg{}",
+                    sweep.index + 1,
+                    total,
+                    step.kind,
+                    delta.to_degrees(),
+                    if inverted { " (INVERTED)" } else { "" }
+                );
+                if inverted {
+                    sweep.inverted.push(format!("{oid} {}", step.kind));
+                }
+                sweep.phase = Phase::Down;
+                sweep.phase_elapsed = 0.0;
+            } else {
+                gait::set_motor(step.joint, speed, torque);
+            }
+        }
+        Phase::Down => {
+            let delta = gait::wrap_angle(angle - sweep.start);
+            if delta.abs() <= ARRIVE_RADIANS || sweep.phase_elapsed >= guard {
+                gait::set_motor(step.joint, 0.0, 0.0);
+                next(sweep);
+            } else {
+                gait::set_motor(step.joint, -speed, torque);
+            }
+        }
+        Phase::Done => {}
+    }
+}
+
+/// Moves to the next joint, or logs the summary after the last one.
+fn next(sweep: &mut Sweep) {
+    sweep.index += 1;
+    sweep.phase_elapsed = 0.0;
+    if sweep.index >= sweep.steps.len() {
+        sweep.phase = Phase::Done;
+        if sweep.inverted.is_empty() {
+            log::info!("hf_walkers: sweep probe done: no joint turned against a positive command");
+        } else {
+            log::info!(
+                "hf_walkers: sweep probe done: {} joint(s) turned against a positive command: {}",
+                sweep.inverted.len(),
+                sweep.inverted.join(", ")
+            );
+        }
+        return;
+    }
+
+    sweep.phase = Phase::Settle;
+}
+
+/// Logs a setup problem once per distinct message.
+fn complaint(message: &'static str) {
+    let mut last = LAST_COMPLAINT
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    if last.as_deref() != Some(message) {
+        log::warn!("hf_walkers: {message}");
+        *last = Some(message);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_stroke_is_the_configured_forty_five_degrees() {
+        // One stroke is 45 degrees; `seconds` only sets the motor speed.
+        assert_eq!(STROKE_DEGREES, 45.0);
+        let seconds = 1.0_f32;
+        let speed = STROKE_DEGREES.to_radians() / seconds;
+        assert!((speed - 0.7853982).abs() < 1e-5);
+    }
+}
