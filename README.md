@@ -64,6 +64,7 @@ the range arcs and the AI all keep reading vanilla numbers.
   "mixed_fleet_warning": "MIXED ALTITUDE FLEET IMMOBILE - PLEASE SPLIT FLEET",
   "mass_per_leg_force": 1250.0,
   "capacity_exponent": 0.5,
+  "designation_key": "TAB",
   "legs": {
     "MDL_LEG_WALKER_FAST": {
       "top_speed_kmh": 70.0,
@@ -116,6 +117,8 @@ the range arcs and the AI all keep reading vanilla numbers.
   Raise it to make walkers harder to load, lower it to make legs stronger.
 * `capacity_exponent` shapes the shortfall: `0.5` (default) is forgiving, `1.0` is linear, above
   `1.0` is harsh.
+* `designation_key` is the key that cycles a held leg's designation in the editor (`TAB` by default;
+  a letter, a digit, `F1`..`F12` or a name such as `Tab`, `Space` or `Backslash`).
 * `legs` is the registry of walker legs, keyed by part name (case-insensitive).
   Only parts named here are affected.
 * `top_speed_kmh` is that leg's top speed; it is required, so one table shows every walker's pace.
@@ -155,6 +158,39 @@ For a four-part (two-pair) walker the shipped guidance is `FAST 3.1`, `MEDIUM 2.
 part, which is about 16 000 km with a fast pair; halve them for half the range.
 A slow leg needs *less* per point because the range formula stretches a slow walk, so heavy legs do not
 carry the same number as fast ones.
+
+## Naming the legs in the editor (`TAB`)
+
+The mod can find a thigh, its calf and their joints on its own, but it cannot tell which hip is front
+or back, which of two coincident assemblies is the near copy, or (once a claw exists) which part is
+the foot.
+Press the designation key (default `TAB`) while a leg part is held in the shipyard editor and the
+part takes one of these roles:
+
+| Press | Designation |
+|---|---|
+| 1 | `THIGH_FRONT_RIGHT` |
+| 2 | `THIGH_FRONT_LEFT` |
+| 3 | `THIGH_BACK_RIGHT` |
+| 4 | `THIGH_BACK_LEFT` |
+| 5 | `CALF_FRONT_RIGHT` |
+| 6 | `CALF_FRONT_LEFT` |
+| 7 | `CALF_BACK_RIGHT` |
+| 8 | `CALF_BACK_LEFT` |
+| 9 | back to no designation |
+
+Only parts with the leg logic id `400` respond, so `TAB` on a hull or a gun does nothing.
+While a leg is held, its current designation is drawn in the bottom-left corner of the editor, with
+the label on one line and the role under it.
+The designation is stored in the part's own `m_logic_i1` (written as `m_logic_i1=` in the ship
+file), so it is saved with the design and survives reloads.
+The part's name stays its `parts.seria` prototype name on purpose: the game's ship conversion looks
+every part up by name, and one name that is not in `parts.seria` aborts the whole design.
+The key is `designation_key` in `walkers.json` (`TAB` by default).
+
+The corner is what the trot phases: `FRONT_RIGHT` and `BACK_LEFT` walk together, `FRONT_LEFT` and
+`BACK_RIGHT` half a cycle later.
+The `THIGH`/`CALF` half names the segment, so both parts of one leg carry the same corner.
 
 ## Fuel
 

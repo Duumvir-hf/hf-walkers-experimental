@@ -457,6 +457,43 @@ The active mod has no in-battle movement.
 `SomethingInputTask` `0x14018dbf0`, so any hook that must move a body before the solver cannot live in
 the input path.
 
+## Editor designation
+
+While a part is held in the shipyard, the designation key cycles the part's role (front/back,
+left/right, thigh/calf) so the gait can phase the legs later, and the current role is drawn in the
+bottom-left corner.
+The role is an int, `Body.m_logic_i1` at `+0x3e4`, written as `m_logic_i1=` in the ship file.
+
+```text
+140303fb4  CALL Editor_DrawShipInfoOverlay          (qol detours this call)
+140303fb9  MOV DL,1
+140303fbb  MOV RCX,[0x143a13950]                   7 bytes stolen (RIP-relative)
+140303fc2  CALL 0x140083b50                        resume here
+```
+
+The site is right after the editor's overlay call, the same point where qol's manual-elevation
+readout draws: the editor's render target and projection are still bound.
+The stolen load is RIP-relative, so the trampoline cannot replay it; it rebuilds it as
+`MOV R11, 0x143a13950` + `MOV RCX, [R11]` (`R11` is caller-saved and dead after the preceding call).
+The site is mid-function, where the game's own frame keeps `RSP` 16-byte aligned, so the trampoline
+must **not** add `SUB RSP,8`.
+The held body is `0x1403c0d88` and the editor flag is `0x1403ef368`, the pair qol reads.
+
+The readout is two lines, `DESIGNATION:@<name>` (`@` is the game's line break, so the role sits under
+the label and the line stays out of the part menus), drawn with `Font_SetupByName` `0x1401a8710`
+(`fixed_16`, white, blend 2) and `displayLableRotation_` `0x14016eb40` at `(24, 1020)`, alignment 0
+(left) in the editor's 1920x1080 frame.
+
+**Why not a name suffix.** `loadShipBackups_ 0x14023cd00` (`initGame` -> `PreLoadLibraries`
+`0x140233710`, only when `CORE_LAST_LOADED_VERSION` differs) rebuilds every saved design through
+`DefinePart 0x14021b190`, which looks a part up by `m_oid` and returns `0` for an unknown name.
+One unknown name takes the `RECREATE_SHIP_INCORRECT_OBJECT` branch and aborts the whole design, so an
+oid suffix would break every ship at the next game version change.
+`m_logic_i1` is read by `bodySecondaryInit` at `0x140027495` and written by `SerializeHeader`
+`0x140050e9b`; nothing in the leg logic (`m_logic = 400`, which uses `logicState` `+0x3cc`) reads it.
+The one other writer, `Shipworks_BuildResultCards` `0x1400dd74c`, writes it on the result-card body
+it creates, not on ship parts.
+
 ## Traps
 
 * The `0x1_XXXX_XXXX` literal grouping must keep nine hex digits: `0x1_4048_fc0` is `0x14048fc0`,

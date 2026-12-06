@@ -127,6 +127,64 @@ pub(crate) const PATH: &str = "Modloader/config/walkers.json";
 /// The build's own copy of the config, used when the game folder has none.
 pub(crate) const SHIPPED: &str = include_str!("../release/Modloader/config/walkers.json");
 
+/// Key names accepted besides a single letter, digit or `F1`..`F12`.
+const NAMED_KEYS: &[(&str, u16)] = &[
+    ("backslash", 0xDC),
+    ("slash", 0xBF),
+    ("comma", 0xBC),
+    ("period", 0xBE),
+    ("minus", 0xBD),
+    ("equals", 0xBB),
+    ("semicolon", 0xBA),
+    ("quote", 0xDE),
+    ("backquote", 0xC0),
+    ("leftbracket", 0xDB),
+    ("rightbracket", 0xDD),
+    ("tab", 0x09),
+    ("escape", 0x1B),
+    ("space", 0x20),
+    ("pageup", 0x21),
+    ("pagedown", 0x22),
+    ("end", 0x23),
+    ("home", 0x24),
+    ("insert", 0x2D),
+    ("delete", 0x2E),
+    ("lshift", 0xA0),
+    ("rshift", 0xA1),
+    ("lctrl", 0xA2),
+    ("rctrl", 0xA3),
+    ("lalt", 0xA4),
+    ("ralt", 0xA5),
+];
+
+/// Turns a key name into a Windows virtual-key code, or `None` when the name is not a key.
+///
+/// Names are not case sensitive; a single backslash character is accepted as well as `Backslash`.
+pub(crate) fn parse_key(name: &str) -> Option<u16> {
+    let name = name.trim();
+    let lower = name.to_ascii_lowercase();
+
+    if lower == "\\" {
+        return Some(0xDC);
+    }
+    if let Some((_, code)) = NAMED_KEYS.iter().find(|(key, _)| *key == lower) {
+        return Some(*code);
+    }
+    if let Some(number) = lower.strip_prefix('f').and_then(|n| n.parse::<u16>().ok()) {
+        if (1..=12).contains(&number) {
+            return Some(0x70 + number - 1);
+        }
+    }
+
+    let mut chars = name.chars();
+    match (chars.next(), chars.next()) {
+        (Some(character), None) if character.is_ascii_alphanumeric() => {
+            Some(character.to_ascii_uppercase() as u16)
+        }
+        _ => None,
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct Config {
@@ -192,6 +250,12 @@ pub(crate) struct Config {
     pub(crate) lift_probe: LiftProbe,
     /// The near-pair trot (phase 4 walking).
     pub(crate) gait: Gait,
+    /// Key that cycles a held walker leg's designation in the shipyard editor.
+    ///
+    /// A single letter or digit, `F1`..`F12`, or a name such as `Tab`, `Space` or `Backslash`.
+    /// The designation is stored on the part itself, so front/back and near/far survive a save;
+    /// `TAB` on any other held part does nothing.
+    pub(crate) designation_key: String,
 }
 
 impl Default for Config {
@@ -217,6 +281,7 @@ impl Default for Config {
             legs: HashMap::new(),
             lift_probe: LiftProbe::default(),
             gait: Gait::default(),
+            designation_key: "TAB".to_owned(),
         }
     }
 }
@@ -575,6 +640,12 @@ impl Config {
                 errors.push("gait: left_key and right_key must name a key".to_owned());
             }
         }
+        if parse_key(&self.designation_key).is_none() {
+            errors.push(format!(
+                "designation_key: {:?} is not a key name",
+                self.designation_key
+            ));
+        }
 
         let mut battle_engines = Vec::with_capacity(self.battle_engines.len());
         for name in self.battle_engines {
@@ -910,5 +981,31 @@ mod tests {
         let config = config.normalise().unwrap();
 
         assert_eq!(config.dependency_names(), vec!["MDL_GYRO"]);
+    }
+
+    #[test]
+    fn key_names_resolve_to_virtual_keys() {
+        assert_eq!(parse_key("TAB"), Some(0x09));
+        assert_eq!(parse_key(" tab "), Some(0x09));
+        assert_eq!(parse_key("Backslash"), Some(0xDC));
+        assert_eq!(parse_key("\\"), Some(0xDC));
+        assert_eq!(parse_key("F12"), Some(0x7B));
+        assert_eq!(parse_key("f13"), None);
+        assert_eq!(parse_key("z"), Some(0x5A));
+        assert_eq!(parse_key("7"), Some(0x37));
+        assert_eq!(parse_key(""), None);
+        assert_eq!(parse_key("nope"), None);
+        assert_eq!(parse_key("zz"), None);
+    }
+
+    #[test]
+    fn the_designation_key_defaults_to_tab_and_rejects_a_non_key() {
+        assert_eq!(Config::default().designation_key, "TAB");
+
+        let named: Config = serde_json::from_str(r#"{"designation_key": "F5"}"#).unwrap();
+        assert!(named.normalise().is_ok());
+
+        let bad: Config = serde_json::from_str(r#"{"designation_key": "nope"}"#).unwrap();
+        assert!(bad.normalise().is_err());
     }
 }

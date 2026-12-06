@@ -16,6 +16,7 @@ highfleet_mod_api::export_logger!();
 
 mod battle;
 mod config;
+mod designation;
 mod gait;
 mod legs;
 mod mem;
@@ -212,6 +213,23 @@ unsafe fn install() -> Result<(), String> {
             battle::CONTINUATION
         ),
         Err(error) => log::error!("hf_walkers: battle ground spawn not installed: {error}"),
+    }
+
+    // The editor designation cycle: the key on a held leg part sets its front/back and near/far.
+    // SAFETY: the site is the entry of the editor overlay that runs once per editor frame.
+    match unsafe {
+        session.detour_trampoline(
+            designation::SITE,
+            designation::STOLEN.len(),
+            designation::trampoline(),
+        )
+    } {
+        Ok(_) => log::info!(
+            "hf_walkers: designation key hooked at {:#x} (resumes at {:#x})",
+            designation::SITE,
+            designation::CONTINUATION
+        ),
+        Err(error) => log::warn!("hf_walkers: designation cycle not installed: {error}"),
     }
 
     // Phase 4: the trot or the single-leg probe, whichever the config asks for.

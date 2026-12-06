@@ -1,6 +1,6 @@
 [package]
 name = "hf-walkers"
-version = "0.9.2"
+version = "0.9.3"
 edition = "2021"
 description = "HighFleet (Steam 1.163): leg parts drive strategic map speed, walkers spawn on the ground in battle, with a configurable dependency part (MDL_WALKER_GYRO)."
 license = "MIT"
@@ -19,5 +19,7 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_Diagnostics_Debug",
     "Win32_System_LibraryLoader",
     "Win32_System_Memory",
+    "Win32_System_Threading",
     "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
 ] }

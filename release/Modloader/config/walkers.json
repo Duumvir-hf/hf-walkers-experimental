@@ -16,6 +16,7 @@
   "mixed_fleet_warning": "MIXED ALTITUDE FLEET IMMOBILE - PLEASE SPLIT FLEET",
   "mass_per_leg_force": 1250.0,
   "capacity_exponent": 0.5,
+  "designation_key": "TAB",
   "lift_probe": {
     "enabled": false,
     "leg": 0,
