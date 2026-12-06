@@ -170,6 +170,28 @@ pub(crate) fn tick(config: &'static config::Config, dt: f32) {
         return;
     }
 
+    // An armed trot must stop the moment the battle scene goes away. The physics hook keeps running
+    // on the map and across battles, and the joints of the ship that just left are freed or
+    // replaced; a write then reaches the game's link distance code with a dead node and crashes
+    // (Link_UpdateDistance, the 2026-12-06 crash). Both gates are cheap and run before any write.
+    let live = walk
+        .legs
+        .iter()
+        .all(|leg| gait::owns_assembly(walk.creature, leg.assembly));
+    if !on_ground(walk.creature) || !live {
+        log::info!(
+            "hf_walkers: trot standing down: {}",
+            if !live {
+                "the scene replaced the legs"
+            } else {
+                "the ship left the battle terrain"
+            }
+        );
+        stand_down(walk);
+        *run = None;
+        return;
+    }
+
     // Input: a held key sets the direction and keeps the cycle running.
     let held = key_direction(settings);
     if let Some(direction) = held {
@@ -221,9 +243,13 @@ pub(crate) fn tick(config: &'static config::Config, dt: f32) {
     }
 }
 
-/// Stops every motor of the trot.
+/// Stops every motor of the trot, but only for legs that are still live.
 fn stand_down(walk: &Walk) {
     for leg in &walk.legs {
+        // A leg that the scene took away must not be written: its joints may already be freed.
+        if !gait::owns_assembly(walk.creature, leg.assembly) {
+            continue;
+        }
         gait::set_motor(leg.assembly.hip, 0.0, 0.0);
         gait::set_motor(leg.assembly.knee, 0.0, 0.0);
     }

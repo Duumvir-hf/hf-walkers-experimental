@@ -583,6 +583,18 @@ and a stance whose feet hung in the air pulled the hull over with nothing to pus
 `limbed()` in `walk.rs` does the clamping on the solved world angles, before the PD servo; the
 `(command angles)` are what the motors chase, so the leg never aims outside the cone.
 
+### A trot stops with its scene (2026-12-06)
+
+The ground gate only guarded arming: an armed trot kept driving every physics frame, and the physics
+hook also runs on the map and across battles. After a battle the ship's joints are freed, so the next
+write reached `Link_UpdateDistance` with a dead link — the 2026-12-06 crash, faulting at +0x7c, the
+B-side virtual call — and the scene then crashed when the next battle loaded.
+
+Every armed frame now re-checks `walk::on_ground` **and** that each leg is still one of the
+creature's live `gait::assemblies`; otherwise it logs `trot standing down: …`, zeroes only the legs
+that are still live and drops the run. The next battle then arms a fresh run. The sweep had the same
+class of bug and already had its guard (`owns_joint`).
+
 ## Damage and failure
 
 Legs are ordinary damageable parts.

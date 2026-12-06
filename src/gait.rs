@@ -730,15 +730,30 @@ pub(crate) fn assemblies(creature: usize) -> Vec<Assembly> {
     found
 }
 
-/// True when `joint` is still one of the creature's live hip or knee revolutes.
+/// True when `joint` is still one of the creature's live hip, knee or strut links.
 ///
-/// The probes hold joint pointers across frames; a re-spawned ship has new joints, so a stale one
-/// must never be written again.
+/// The gait and the probes hold joint pointers across frames; a re-spawned ship has new joints, so
+/// a stale one must never be written again.
 pub(crate) fn owns_joint(creature: usize, joint: usize) -> bool {
     joint != 0
-        && assemblies(creature)
-            .iter()
-            .any(|assembly| assembly.hip == joint || assembly.knee == joint)
+        && assemblies(creature).iter().any(|assembly| {
+            assembly.hip == joint
+                || assembly.knee == joint
+                || assembly.hip_strut == joint
+                || assembly.knee_strut == joint
+        })
+}
+
+/// True when the whole assembly is still one of the creature's live legs.
+pub(crate) fn owns_assembly(creature: usize, assembly: Assembly) -> bool {
+    assemblies(creature).iter().any(|live| {
+        live.thigh == assembly.thigh
+            && live.calf == assembly.calf
+            && live.hip == assembly.hip
+            && live.knee == assembly.knee
+            && live.hip_strut == assembly.hip_strut
+            && live.knee_strut == assembly.knee_strut
+    })
 }
 
 /// Advances the probe by one physics frame in IK mode: the foot point follows a straight lift and
