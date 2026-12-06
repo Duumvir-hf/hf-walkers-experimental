@@ -595,6 +595,48 @@ creature's live `gait::assemblies`; otherwise it logs `trot standing down: …`,
 that are still live and drops the run. The next battle then arms a fresh run. The sweep had the same
 class of bug and already had its guard (`owns_joint`).
 
+### The plant starts on the terrain and the cone lives on the hull (2026-12-06, later)
+
+The 16:21 log (`Highfleetcracked_2026-12-06_16-21-26.log`, build `794cc0b`) shows why a trot stepped
+in place. Every leg was planted at the foot's **hanging** pose (`ik.start`), 6–18 units above the
+terrain, so no stance ever had ground under it and the pin held the foot in the air. The hull was then
+winched 7 units **up** over ten seconds while the command was `dir -1`, and it drifted +7 in x.
+
+Two changes and one diagnostic:
+
+* **The first plant is taken on the terrain** under the foot's own x (`walk::first_plant`), clamped to
+  the same 90 % reach margin as a swing plant. `take_models` uses it instead of `ik.start`; the setup
+  line now prints the plant and its own gap to the ground next to the foot's original gap. A leg that
+  cannot reach the terrain gets a plant on the reach circle, keeps the ground-gated pull off, and the
+  setup line's `hip … above the ground, reach …` says how short it is.
+* **The thigh cone is measured in the hull's frame.** `limbed` subtracts the hull's angle delta since
+  arming (the same delta the tip guard uses) from the thigh request before clamping it, and its return
+  value carries the delta back. Before this a sinking or pitching hull moved every thigh's world angle
+  and the joint was clamped while the joint itself was fine. The knee is already a relative angle.
+* **The vent line.** Each per-leg frame entry now ends with
+  `thigh <raw>-><clamped> calf <raw>-><clamped> hull <delta> reach <ratio>` in degrees
+  (`reach` = `distance(hip, target)` / `(l1 + l2)`). The thigh numbers are joint-space (hull delta
+  removed). This answers the open question directly:
+  * `calf +90->+45` on a stance leg = the **calf cone** is the limiter (`calf_out_degrees`);
+  * `thigh +60->+45` = the **thigh cone** is the limiter (`thigh_cone_degrees`);
+  * `hull +8` with `thigh` unchanged = the hull pitched, and the old world-space cone would have
+    eaten 8 degrees of it (the fix's own A/B);
+  * `reach > 1.0` = the target is genuinely outside the leg's reach.
+
+What the 16:21 log measured on the `1.seria` rig (all four assemblies, three battles):
+
+| battle | back hip / reach | front hip / reach | back foot | front foot |
+|---|---|---|---|---|
+| 16:22:11 | 19.3 / 24.0 | 26.5 / 24.1 | 10.1 above | 17.6 above |
+| 16:22:14 | 27.5 / 24.1 | 17.6 / 23.2 | 18.4 above | 6.1 above |
+| 16:22:44 | 21.1 / 23.7 | 23.5 / 24.1 | 11.6 above | 12.2 above |
+
+So the rig is **not level** (the hull pitches with the slope) and its slack is 2.6 units at best,
+while one battle put a pair 3.4 short. With `spawn_clearance 10` and this leg length the ship cannot
+put all four feet on the terrain; the body must come down (clearance 0) or the legs must grow. Even
+where a leg can reach, the deployed pose is folded and the 45-degree thigh / 45-degree calf-out cones
+are what stop it from unfolding to the ground, which the vent line names per leg.
+
 ## Damage and failure
 
 Legs are ordinary damageable parts.

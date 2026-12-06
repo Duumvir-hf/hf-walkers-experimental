@@ -214,9 +214,20 @@ pub(crate) fn tick(config: &'static config::Config, dt: f32) {
         }
     }
 
+    // The hull's own angle since arming: the thigh cone is measured in the hull's frame.
+    let hull_delta =
+        hull_angle(walk.creature).map_or(0.0, |angle| gait::wrap_angle(angle - walk.angle_start));
+
     let mut report: Vec<Report> = Vec::with_capacity(walk.legs.len());
     for leg in walk.legs.iter_mut() {
-        report.push(drive(walk.clock, walk.direction, leg, settings, dt));
+        report.push(drive(
+            walk.clock,
+            walk.direction,
+            hull_delta,
+            leg,
+            settings,
+            dt,
+        ));
     }
 
     if walk.elapsed >= walk.last_log + settings.log_interval {
@@ -227,8 +238,7 @@ pub(crate) fn tick(config: &'static config::Config, dt: f32) {
     let stale = report
         .iter()
         .any(|leg| leg.error.is_finite() && leg.error > STALE_PLANT);
-    let tipped = hull_angle(walk.creature)
-        .is_some_and(|angle| gait::wrap_angle(angle - walk.angle_start).abs() > TIP_LIMIT);
+    let tipped = hull_delta.abs() > TIP_LIMIT;
     if stale || tipped {
         log::info!(
             "hf_walkers: trot standing down: {}",
@@ -266,36 +276,63 @@ fn hull_angle(creature: usize) -> Option<f32> {
     gait::body_angle(frame)
 }
 
+/// A solved pose after the movement cone, with the requests it came from (for the log).
+#[derive(Clone, Copy, Debug, Default)]
+struct Limbed {
+    a1: f32,
+    a2: f32,
+    /// The thigh's joint-space delta (hull frame excluded) before and after the cone.
+    thigh_raw: f32,
+    thigh_clamped: f32,
+    /// The knee's relative angle before and after the cone.
+    calf_raw: f32,
+    calf_clamped: f32,
+}
+
 /// Keeps a solved pose inside the leg's movement cone.
 ///
 /// `thigh_cone` is symmetric around the rest thigh angle; `calf_in`/`calf_out` are the knee's two
 /// halves, measured from the rest relative angle, in the direction that folds the calf inwards
 /// (`knee_in`). Without this the free joints can solve to a backwards knee and the leg folds the
 /// wrong way.
+///
+/// `hull_delta` is the hull's own angle change since arming. A thigh's cone lives on the hull, so the
+/// thigh request is converted to the hull frame before it is clamped: otherwise a hull that sinks or
+/// pitches drifts every leg toward one side of its cone while the joint itself is fine.
 fn limbed(
     a1: f32,
     a2: f32,
     rest_a1: f32,
     rest_a2: f32,
     knee_in: f32,
+    hull_delta: f32,
     settings: &config::Gait,
-) -> (f32, f32) {
+) -> Limbed {
     let cone = settings.thigh_cone_degrees.to_radians();
     let inward = settings.calf_in_degrees.to_radians();
     let outward = settings.calf_out_degrees.to_radians();
 
-    let thigh = gait::wrap_angle(a1 - rest_a1).clamp(-cone, cone);
+    let thigh_raw = gait::wrap_angle(gait::wrap_angle(a1 - rest_a1) - hull_delta);
+    let thigh_clamped = thigh_raw.clamp(-cone, cone);
+    let thigh_angle = rest_a1 + hull_delta + thigh_clamped;
+
     let rest_relative = gait::wrap_angle(rest_a2 - rest_a1);
-    let relative = gait::wrap_angle((a2 - a1) - rest_relative);
+    let calf_raw = gait::wrap_angle((a2 - a1) - rest_relative);
     let (low, high) = if knee_in >= 0.0 {
         (-outward, inward)
     } else {
         (-inward, outward)
     };
-    let relative = relative.clamp(low, high);
+    let calf_clamped = calf_raw.clamp(low, high);
 
-    let thigh_angle = rest_a1 + thigh;
-    (thigh_angle, thigh_angle + rest_relative + relative)
+    Limbed {
+        a1: thigh_angle,
+        a2: thigh_angle + rest_relative + calf_clamped,
+        thigh_raw,
+        thigh_clamped,
+        calf_raw,
+        calf_clamped,
+    }
 }
 
 /// Which way the knee folds inwards: `+1` when a larger calf angle brings the foot toward the hip,
@@ -330,6 +367,21 @@ fn clamp_reach(origin: Vec2, want: Vec2, max: f32) -> Vec2 {
         x: origin.x + delta.x / length * max,
         y: origin.y + delta.y / length * max,
     }
+}
+
+/// The first plant of a leg: the terrain under `x`, kept inside the leg's reach.
+///
+/// `fallback` is where the foot hangs when the terrain cannot be read. Starting on a hanging foot
+/// leaves the stance with nothing to push against, so the terrain under the foot is preferred; when
+/// the leg is too short to reach it, the plant is pulled onto the closest reachable point and the
+/// ground-gated stance skips the pull (see `drive`).
+fn first_plant(hip: Vec2, x: f32, ground: f32, fallback: Vec2, reach: f32) -> Vec2 {
+    let want = if ground.is_finite() {
+        Vec2 { x, y: ground }
+    } else {
+        fallback
+    };
+    clamp_reach(hip, want, REACH_MARGIN * reach)
 }
 
 /// The phase offset of one leg: `group` is its hip position and `leg` its near/far copy.
@@ -368,10 +420,27 @@ struct Report {
     error: f32,
     phase: f32,
     corner: Option<Corner>,
+    /// The hull's own angle delta since arming, which the thigh cone must subtract.
+    hull_delta: f32,
+    /// The thigh's joint-space angle request before and after the cone, in radians.
+    thigh_raw: f32,
+    thigh_clamped: f32,
+    /// The knee's relative angle request before and after the cone, in radians.
+    calf_raw: f32,
+    calf_clamped: f32,
+    /// `distance(hip, target)` as a fraction of the leg's `l1 + l2`.
+    reach: f32,
 }
 
 /// Moves one leg: pick the target for its phase, solve the IK, drive both joints.
-fn drive(clock: f32, direction: f32, leg: &mut Leg, settings: &config::Gait, dt: f32) -> Report {
+fn drive(
+    clock: f32,
+    direction: f32,
+    hull_delta: f32,
+    leg: &mut Leg,
+    settings: &config::Gait,
+    dt: f32,
+) -> Report {
     let duty = settings.duty;
     let phase = leg_phase(clock, leg.offset);
     let stance = is_stance(phase, duty);
@@ -444,6 +513,7 @@ fn drive(clock: f32, direction: f32, leg: &mut Leg, settings: &config::Gait, dt:
         target,
         phase,
         corner: leg.corner,
+        hull_delta,
         ..Report::default()
     };
 
@@ -464,6 +534,12 @@ fn drive(clock: f32, direction: f32, leg: &mut Leg, settings: &config::Gait, dt:
     let Some(pose) = gait::ik_pose(leg.assembly, leg.ik) else {
         return report;
     };
+    let reach = leg.ik.l1 + leg.ik.l2;
+    report.reach = if reach > 0.0 {
+        gait::distance(pose.hip, target) / reach
+    } else {
+        f32::NAN
+    };
     let Some((a1, a2)) = gait::solve_ik(
         pose.hip,
         target,
@@ -478,8 +554,23 @@ fn drive(clock: f32, direction: f32, leg: &mut Leg, settings: &config::Gait, dt:
 
     // The design's own limits are only the deploy/retract ends; keep every leg inside a sane cone
     // instead of letting the free joint fold backwards. The cone is relative to the pose measured
-    // at arming, so it is the same on both mirrored sides.
-    let (a1, a2) = limbed(a1, a2, leg.rest_a1, leg.rest_a2, leg.knee_in, settings);
+    // at arming, so it is the same on both mirrored sides. The thigh's half is measured in the
+    // hull's frame: a sinking or pitching hull moves every thigh's world angle, which must not walk
+    // the leg into the side of its cone.
+    let limbed = limbed(
+        a1,
+        a2,
+        leg.rest_a1,
+        leg.rest_a2,
+        leg.knee_in,
+        hull_delta,
+        settings,
+    );
+    report.thigh_raw = limbed.thigh_raw;
+    report.thigh_clamped = limbed.thigh_clamped;
+    report.calf_raw = limbed.calf_raw;
+    report.calf_clamped = limbed.calf_clamped;
+    let (a1, a2) = (limbed.a1, limbed.a2);
 
     // A PD servo: the angle error moves the joint, the joint's own speed brakes it. Without the
     // brake the hull bounces around the target instead of settling onto its legs.
@@ -604,43 +695,53 @@ fn take_models(walk: &mut Walk) -> bool {
             return false;
         };
         leg.ik = ik;
-        leg.plant = ik.start;
-        leg.from = ik.start;
-        leg.to = ik.start;
+        let hip = gait::hip_point(leg.assembly).unwrap_or(ik.start);
+        // The deployed foot hangs wherever the gear snap left it; a stance taken there has no
+        // ground under it to push against. Start the plant on the terrain under the foot instead.
+        let plant = first_plant(
+            hip,
+            ik.start.x,
+            gait::ground_under(ik.start.x),
+            ik.start,
+            ik.l1 + ik.l2,
+        );
+        leg.plant = plant;
+        leg.from = plant;
+        leg.to = plant;
         leg.stance = true;
         leg.strut_hz_rest = gait::strut_frequency(leg.assembly.hip_strut);
         leg.last_a1 = gait::body_angle(leg.assembly.thigh).unwrap_or(0.0);
         leg.last_a2 = gait::body_angle(leg.assembly.calf).unwrap_or(0.0);
         leg.rest_a1 = leg.last_a1;
         leg.rest_a2 = leg.last_a2;
-        let hip = gait::hip_point(leg.assembly).unwrap_or(ik.start);
         leg.knee_in = knee_inward(ik, hip, leg.rest_a1, leg.rest_a2);
-        seen.push((index, leg.assembly, leg.offset, ik, leg.corner));
+        seen.push((index, leg.assembly, leg.offset, ik, leg.corner, plant));
     }
 
-    for (index, assembly, offset, ik, corner) in seen {
+    for (index, assembly, offset, ik, corner, plant) in seen {
         // The numbers that decide whether the leg can carry the hull at all: the ground under the
         // hip, the leg's own reach, and the gap between them. The foot's own clearance says whether
         // the planted point is touching the terrain or hanging above it.
-        let (hip_height, shortfall, foot_gap) = match gait::hip_point(assembly) {
+        let (hip_height, shortfall, plant_gap, foot_gap) = match gait::hip_point(assembly) {
             Some(hip) => {
                 let ground = gait::ground_under(hip.x);
                 let height = ground - hip.y;
                 (
                     height,
                     height - (ik.l1 + ik.l2),
+                    gait::ground_under(plant.x) - plant.y,
                     gait::ground_under(ik.start.x) - ik.start.y,
                 )
             }
-            None => (f32::NAN, f32::NAN, f32::NAN),
+            None => (f32::NAN, f32::NAN, f32::NAN, f32::NAN),
         };
         log::info!(
-            "hf_walkers: trot leg {index} ({} phase {offset:.2}) planted at ({:.1}, {:.1}), \
-             foot {foot_gap:.1} above the ground, thigh {:.1} + calf {:.1} units; hip {hip_height:.1} \
-             above the ground, reach {:.1} -> {:.1}",
+            "hf_walkers: trot leg {index} ({} phase {offset:.2}) plant ({:.1}, {:.1}) \
+             {plant_gap:.1} above the ground (the foot started {foot_gap:.1} above it), \
+             thigh {:.1} + calf {:.1} units; hip {hip_height:.1} above the ground, reach {:.1} -> {:.1}",
             corner.map_or("undesignated,", |corner| corner.label()),
-            ik.start.x,
-            ik.start.y,
+            plant.x,
+            plant.y,
             ik.l1,
             ik.l2,
             ik.l1 + ik.l2,
@@ -809,8 +910,20 @@ fn log_frame(walk: &Walk, report: &[Report], held: Option<f32>) {
         let corner = leg.corner.map_or("-", |corner| corner.label());
         let clearance = gait::ground_under(leg.foot.x) - leg.foot.y;
         line.push_str(&format!(
-            " | {index} {what} {corner} foot ({:.1}, {:.1}) -> ({:.1}, {:.1}) err {:.2} clr {:.1}",
-            leg.foot.x, leg.foot.y, leg.target.x, leg.target.y, leg.error, clearance
+            " | {index} {what} {corner} foot ({:.1}, {:.1}) -> ({:.1}, {:.1}) err {:.2} clr {:.1}; \
+             thigh {:+.0}->{:+.0} calf {:+.0}->{:+.0} hull {:+.0} reach {:.2}",
+            leg.foot.x,
+            leg.foot.y,
+            leg.target.x,
+            leg.target.y,
+            leg.error,
+            clearance,
+            leg.thigh_raw.to_degrees(),
+            leg.thigh_clamped.to_degrees(),
+            leg.calf_raw.to_degrees(),
+            leg.calf_clamped.to_degrees(),
+            leg.hull_delta.to_degrees(),
+            leg.reach,
         ));
     }
     line.push_str(&format!(
@@ -933,42 +1046,90 @@ fn the_cone_keeps_a_solved_pose_inside_it() {
     let rest_relative = gait::wrap_angle(rest_a2 - rest_a1);
 
     // A thigh target far above the cone lands on the cone edge.
-    let (a1, _) = limbed(rest_a1 + 3.0, rest_a2, rest_a1, rest_a2, 1.0, &settings);
-    assert!((gait::wrap_angle(a1 - rest_a1) - cone).abs() < 1e-5);
+    let pose = limbed(
+        rest_a1 + 3.0,
+        rest_a2,
+        rest_a1,
+        rest_a2,
+        1.0,
+        0.0,
+        &settings,
+    );
+    assert!((gait::wrap_angle(pose.a1 - rest_a1) - cone).abs() < 1e-5);
 
     // Knee folding inwards (larger angle with knee_in +1) stops at `calf_in`.
-    let (_, a2) = limbed(
+    let pose = limbed(
         rest_a1,
         rest_a1 + rest_relative + 3.0,
         rest_a1,
         rest_a2,
         1.0,
+        0.0,
         &settings,
     );
-    assert!((gait::wrap_angle((a2 - rest_a1) - rest_relative) - inward).abs() < 1e-5);
+    assert!((gait::wrap_angle((pose.a2 - rest_a1) - rest_relative) - inward).abs() < 1e-5);
 
     // The same pose with the knee folding the other way stops at `calf_out`.
-    let (_, a2) = limbed(
+    let pose = limbed(
         rest_a1,
         rest_a1 + rest_relative + 3.0,
         rest_a1,
         rest_a2,
         -1.0,
+        0.0,
         &settings,
     );
-    assert!((gait::wrap_angle((a2 - rest_a1) - rest_relative) - outward).abs() < 1e-5);
+    assert!((gait::wrap_angle((pose.a2 - rest_a1) - rest_relative) - outward).abs() < 1e-5);
 
     // Inside the cone nothing moves.
-    let (a1, a2) = limbed(
+    let pose = limbed(
         rest_a1 + 0.1,
         rest_a2 + 0.1,
         rest_a1,
         rest_a2,
         1.0,
+        0.0,
         &settings,
     );
-    assert!((a1 - rest_a1 - 0.1).abs() < 1e-5);
-    assert!((a2 - rest_a2 - 0.1).abs() < 1e-5);
+    assert!((pose.a1 - rest_a1 - 0.1).abs() < 1e-5);
+    assert!((pose.a2 - rest_a2 - 0.1).abs() < 1e-5);
+}
+
+#[test]
+fn the_thigh_cone_is_measured_on_the_hull_not_in_the_world() {
+    let settings = config::Gait::default();
+    let rest_a1 = 1.5_f32;
+    let rest_a2 = 0.2_f32;
+    let cone = settings.thigh_cone_degrees.to_radians();
+
+    // The hull pitched 0.5 rad while the thigh joint itself stayed on its rest delta: the pose is
+    // inside the cone even though its world angle moved by 0.5.
+    let hull = 0.5_f32;
+    let pose = limbed(
+        rest_a1 + hull,
+        rest_a2 + hull,
+        rest_a1,
+        rest_a2,
+        1.0,
+        hull,
+        &settings,
+    );
+    assert!((pose.thigh_raw).abs() < 1e-5, "{}", pose.thigh_raw);
+    assert!((pose.thigh_clamped).abs() < 1e-5);
+
+    // A request that is one radian past the cone still lands on the cone edge in the hull frame,
+    // and the returned world angle carries the hull's own delta plus the cone.
+    let pose = limbed(
+        rest_a1 + hull + cone + 1.0,
+        rest_a2 + hull,
+        rest_a1,
+        rest_a2,
+        1.0,
+        hull,
+        &settings,
+    );
+    assert!((pose.thigh_clamped - cone).abs() < 1e-5);
+    assert!((gait::wrap_angle(pose.a1 - rest_a1 - hull) - cone).abs() < 1e-5);
 }
 
 #[test]
@@ -1000,6 +1161,25 @@ fn a_plant_is_kept_inside_the_legs_reach() {
 
     let near = Vec2 { x: 1.0, y: 2.0 };
     assert_eq!(clamp_reach(hip, near, 20.0), near);
+}
+
+#[test]
+fn the_first_plant_goes_to_the_terrain_when_the_leg_can_reach_it() {
+    let hip = Vec2 { x: 0.0, y: 0.0 };
+    let hanging = Vec2 { x: 8.0, y: 6.9 };
+
+    // Ground under the foot within reach: the plant lands on it, at the foot's own x.
+    let plant = first_plant(hip, 8.0, 20.0, hanging, 24.0);
+    assert_eq!(plant, Vec2 { x: 8.0, y: 20.0 });
+
+    // Ground out of reach: the plant is pulled onto the reachable margin, not the terrain.
+    let plant = first_plant(hip, 8.0, 40.0, hanging, 24.0);
+    assert!((gait::distance(plant, hip) - REACH_MARGIN * 24.0).abs() < 1e-3);
+    assert!(plant.y < 40.0);
+
+    // No terrain sample: the hanging foot is kept.
+    let plant = first_plant(hip, 8.0, f32::NAN, hanging, 24.0);
+    assert_eq!(plant, hanging);
 }
 
 #[test]
