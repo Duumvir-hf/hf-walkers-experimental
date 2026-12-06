@@ -637,6 +637,42 @@ put all four feet on the terrain; the body must come down (clearance 0) or the l
 where a leg can reach, the deployed pose is folded and the 45-degree thigh / 45-degree calf-out cones
 are what stop it from unfolding to the ground, which the vent line names per leg.
 
+### The stance strut was dragging the hull up (2026-12-06, later still)
+
+`Highfleetcracked_2026-12-06_16-44-20.log` (the build above, `walkersmall2`) is the vent line's first
+run, and it names the real culprit. In every battle:
+
+* The hull **rose 12 units in the first 2 s** of the trot (`538.3 -> 526.1`), with no foot on the
+  terrain. The vent's `reach` grew straight past 1.0 (`0.74 -> 1.28` on the front) as the plants were
+  left behind, and the thighs then sat on `±45` because the *target* had moved out of reach, not
+  because the joint wanted to go there.
+* The deployed pose's request was **inside** the cone at 0.5 s (front `thigh +29 calf -34`, plant
+  `0.0 above the ground`, `reach 0.74`). The cone was never the primary limit on that rig.
+
+Cause: the stance kept the deployed strut stiffness (3–10 Hz) **and** `Joint_UpdateLength` ran every
+frame. Vanilla only length-servos a strut at the low, in-motion frequency (1 Hz); at the deployed
+stiffness the per-frame length update turns the strut into a stiff lock that fights the motor and
+drags the hull up with the leg. The lift probe hit exactly this on 2026-12-05 (the "hull rose 5.5"
+row) and fixed it by softening the strut; the trot's *"a stance leg keeps its deployed strut
+stiffness (a stiff spring damps the stand-up)"* (the 2026-12-05 bounce fix) re-introduced it. The PD
+servo is what damps the stand-up; the stiff strut was the wrong half.
+
+Changes:
+
+* **A driven leg's struts are soft for every phase** (`settings.strut_hz`, the 1 Hz vanilla uses
+  while a leg moves), with the length still servoed every frame. A driven leg is in vanilla's
+  "moving" state, wherever its foot is.
+* **A stance whose plant is not on the terrain is passive**: motors set to 0, no pull, no pin, and
+  the leg just hangs (`passive` in the frame line). Driving it toward an in-the-air plant only torques
+  the hull around, which is what lifted it in the 16:44 log. A rear leg that is short (hip 24.9,
+  reach 24.1) now hangs instead of fighting.
+
+What the next log decides: does the hull now **sink onto its front feet** (front `clr` to ~0, the pin
+engaging, `reach <= 1.0`) instead of rising, and does the rear pair reach the terrain once the hull
+has dropped/leveled? If the hull instead collapses onto its belly, the motors are too weak to carry
+it with soft struts and the strut stiffness has to be an intermediate value (or the stance must be
+held by the pin alone).
+
 ## Damage and failure
 
 Legs are ordinary damageable parts.
