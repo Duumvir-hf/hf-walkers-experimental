@@ -45,6 +45,9 @@
 //!     "strut_hz": 1.0,
 //!     "stance_grip": true,
 //!     "stance_grip_gap": 2.0,
+//!     "leading_step": 1.0,
+//!     "trailing_step": 0.0,
+//!     "stance_push_degrees": 12.0,
 //!     "log_interval": 0.5
 //!   },
 //!   "legs": {
@@ -79,7 +82,10 @@
 //!   (speed per radian of error, and its cap in rad/s), `strut_hz` the strut spring frequency while
 //!   walking, `stance_grip` freezes a planted foot's b2 velocity so the hull moves over it instead of
 //!   sliding with it (`stance_grip_gap` is how far a foot may be from its plant and still count as
-//!   planted) and `log_interval` the delay between log lines.
+//!   planted), `leading_step`/`trailing_step` are where the two legs of a group plant (in `stride`
+//!   units ahead of their own hips), `stance_push_degrees` is how far a clamped leg drives its thigh
+//!   behind the angle it landed at (the step's push; `0` keeps the old foot servo) and `log_interval`
+//!   is the delay between log lines.
 //!
 //! * `verbose_logging` prints one line per walker and period with its ceiling, capacity and speed.
 //! * `start_sound` is the sample a walker fleet plays when it is ordered to move; vanilla's own
@@ -349,6 +355,18 @@ pub(crate) struct Gait {
     pub(crate) stance_grip: bool,
     /// How far a foot may be from its plant and still be gripped, in game units.
     pub(crate) stance_grip_gap: f32,
+    /// How far the leading leg of a group plants ahead of its hip, in `stride` units.
+    ///
+    /// A designated leg on the leading side of the hull (front while walking forward) reaches out;
+    /// the trailing one comes down under its hip. An undesignated leg keeps the neutral half stride.
+    pub(crate) leading_step: f32,
+    /// How far the trailing leg of a group plants ahead of its hip, in `stride` units.
+    pub(crate) trailing_step: f32,
+    /// How far a clamped leg drives its thigh behind the angle it landed at, in degrees.
+    ///
+    /// That is the step's push: with the foot held, the joint has to rotate the hull forward over
+    /// it. `0` leaves the old foot-position servo in charge of the stance.
+    pub(crate) stance_push_degrees: f32,
     /// Delay between two log lines, in game seconds.
     pub(crate) log_interval: f32,
     /// Leg designation: thigh part name -> diagonal group.
@@ -376,6 +394,9 @@ impl Default for Gait {
             strut_hz: 1.0,
             stance_grip: true,
             stance_grip_gap: 2.0,
+            leading_step: 1.0,
+            trailing_step: 0.0,
+            stance_push_degrees: 12.0,
             log_interval: 0.5,
             legs: HashMap::new(),
         }
@@ -634,6 +655,20 @@ impl Config {
                 errors.push(format!(
                     "gait.stance_grip_gap: {} is not usable",
                     self.gait.stance_grip_gap
+                ));
+            }
+            for (field, value) in [
+                ("leading_step", self.gait.leading_step),
+                ("trailing_step", self.gait.trailing_step),
+            ] {
+                if !value.is_finite() {
+                    errors.push(format!("gait.{field}: {value} is not usable"));
+                }
+            }
+            if !self.gait.stance_push_degrees.is_finite() || self.gait.stance_push_degrees < 0.0 {
+                errors.push(format!(
+                    "gait.stance_push_degrees: {} is not usable",
+                    self.gait.stance_push_degrees
                 ));
             }
             if self.gait.left_key.trim().is_empty() || self.gait.right_key.trim().is_empty() {

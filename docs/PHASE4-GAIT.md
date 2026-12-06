@@ -489,6 +489,40 @@ What the next check has to answer:
 3. Does the hull stop creeping downhill while `standing` with the grip on?
 4. Does the grip make the stance joints fight the servo (`err` growing) or hold?
 
+### Designation drives the trot (2026-12-06)
+
+`m_logic_i1` on each leg part (the editor `TAB` role, see the README) is now the trot's leg source.
+
+* `walk::designated_by_field` reads a leg's tag from its thigh, or from its calf when only the calfs
+  are tagged; both parts of one leg are expected to carry the same corner.
+  `FRONT_RIGHT` and `BACK_LEFT` get phase 0, `FRONT_LEFT` and `BACK_RIGHT` 0.5.
+  The `gait.legs` name map stays as the fallback for untagged ships, then the hip-position guess.
+* **The corner also sets the plant.** The leg on the leading side of the hull for the walk direction
+  plants `leading_step` strides ahead of its own hip, the trailing leg `trailing_step` (defaults
+  `1.0` / `0.0`: the front foot reaches out past the nose, the rear foot comes down under its hip).
+  An untagged leg keeps the old neutral half stride.
+* **The stance is now a thigh servo, not a foot servo.** `stance_push_degrees` (default 12) drives a
+  clamped leg's thigh that far behind the world angle it landed at; the foot is frozen, the knee is
+  left loose, so the joint has to rotate the hull forward over the held foot.
+  `0` restores the old behaviour exactly.
+  The reason is visible in the 20:40 log: a foot-position servo has no error once the foot is frozen
+  (the foot sits on its target), so it holds but can never push; the joint angle is the quantity that
+  has an error while the hull has not moved yet.
+  The stroke is roughly `leg length x push` in radians, so 12 deg on a 20-unit leg is about 4 units
+  per stance.
+
+Play check:
+
+* `trot found <oid> at hip (...); thigh <corner>, calf <corner>` prints the tags the mod reads.
+* `trot legs come from the editor designation` confirms the source.
+* `trot armed ...` prints `steps lead/trail`, `stance push` and the grip.
+* `trot leg N (<corner> phase ...)` confirms the phase the corner produced.
+* Each frame, a stance leg prints `stance push Ndeg`: it should fall toward 0 as the hull moves.
+* Measure the hull's x over a full 2 s cycle against `stride` (10 units, i.e. 5 units/s).
+* If the hull does not move at all, raise `stance_push_degrees` first (the push is the stroke), and
+  lower `leading_step` if the leading plant is out of reach (the log's `err` shows it).
+* `stance_push_degrees: 0` is the A/B: same build, old stance servo.
+
 ## Damage and failure
 
 Legs are ordinary damageable parts.

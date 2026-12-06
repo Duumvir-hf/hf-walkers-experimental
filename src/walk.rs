@@ -19,6 +19,7 @@ use std::sync::Mutex;
 
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
 
+use crate::designation::{self, Corner, Segment};
 use crate::gait::{self, Assembly, Ik, Vec2};
 use crate::{config, mem};
 
@@ -49,6 +50,10 @@ struct Leg {
     to: Vec2,
     /// Phase offset in the cycle.
     offset: f32,
+    /// The editor designation's corner, when the leg has one.
+    corner: Option<Corner>,
+    /// The thigh's world angle at the moment the foot planted, for the stance push.
+    stance_a1: Option<f32>,
     /// Last frame's stance flag, for the transitions.
     stance: bool,
     /// The strut frequency the deployed pose had, restored while this leg carries the hull.
@@ -288,6 +293,9 @@ struct Report {
     target: Vec2,
     error: f32,
     phase: f32,
+    corner: Option<Corner>,
+    /// The stance push's angle error in degrees, `0` while swinging.
+    push: f32,
 }
 
 /// Moves one leg: pick the target for its phase, solve the IK, drive both joints.
@@ -299,11 +307,20 @@ fn drive(clock: f32, direction: f32, leg: &mut Leg, settings: &config::Gait, dt:
     if stance && !leg.stance {
         // The swing just planted.
         leg.plant = leg.to;
+        leg.stance_a1 = None;
     } else if !stance && leg.stance {
-        // The stance just lifted: the next plant is half a stride ahead of where the hip is now.
+        // The stance just lifted: the next plant is ahead of where the hip is now.
         leg.from = leg.plant;
         let hip = gait::hip_point(leg.assembly).unwrap_or(leg.plant);
-        let x = hip.x + direction * settings.stride * 0.5;
+        // A designated leg plants by its role: the one on the leading side of the hull reaches out,
+        // the trailing one comes down under its own hip. An undesignated leg keeps the neutral half
+        // stride, which is what every leg used to take.
+        let step = match leg.corner {
+            Some(corner) if corner.leads(direction) => settings.leading_step,
+            Some(_) => settings.trailing_step,
+            None => 0.5,
+        };
+        let x = hip.x + direction * settings.stride * step;
         let ground = gait::ground_under(x);
         let want = Vec2 {
             x,
@@ -335,6 +352,7 @@ fn drive(clock: f32, direction: f32, leg: &mut Leg, settings: &config::Gait, dt:
         stance,
         target,
         phase,
+        corner: leg.corner,
         ..Report::default()
     };
 
@@ -355,22 +373,9 @@ fn drive(clock: f32, direction: f32, leg: &mut Leg, settings: &config::Gait, dt:
     let Some(pose) = gait::ik_pose(leg.assembly, leg.ik) else {
         return report;
     };
-    let Some((a1, a2)) = gait::solve_ik(
-        pose.hip,
-        target,
-        leg.ik.l1,
-        leg.ik.l2,
-        leg.ik.theta0,
-        leg.ik.phi0,
-        pose.a1,
-    ) else {
-        return report;
-    };
 
-    // A PD servo: the angle error moves the joint, the joint's own speed brakes it. Without the
-    // brake the hull bounces around the target instead of settling onto its legs.
-    let thigh = gait::wrap_angle(a1 - pose.a1);
-    let calf = gait::wrap_angle(a2 - pose.a2) - thigh;
+    let push = settings.stance_push_degrees.to_radians();
+    let torque = gait::leg_torque(leg.assembly.thigh) * settings.torque_scale;
     let (omega1, omega2) = if dt > 0.0 {
         (
             gait::wrap_angle(pose.a1 - leg.last_a1) / dt,
@@ -382,18 +387,52 @@ fn drive(clock: f32, direction: f32, leg: &mut Leg, settings: &config::Gait, dt:
     leg.last_a1 = pose.a1;
     leg.last_a2 = pose.a2;
 
-    let torque = gait::leg_torque(leg.assembly.thigh) * settings.torque_scale;
-    let hip_rate = settings.servo_gain * thigh - settings.servo_damping * omega1;
-    let knee_rate = settings.servo_gain * calf - settings.servo_damping * (omega2 - omega1);
-    gait::drive_joint(leg.assembly.hip, hip_rate, torque, settings.servo_speed);
-    gait::drive_joint(leg.assembly.knee, knee_rate, torque, settings.servo_speed);
+    if stance && settings.stance_push_degrees > 0.0 {
+        // The clamped leg is the motor of the step: its thigh is driven a little behind the angle
+        // it landed at, and with the foot held the joint has to rotate the hull forward over it.
+        // The knee is left loose, so it yields instead of fighting the hull.
+        let touchdown = *leg.stance_a1.get_or_insert(pose.a1);
+        let wanted = gait::wrap_angle(touchdown + direction * push);
+        let error = gait::wrap_angle(wanted - pose.a1);
+        let rate = settings.servo_gain * error - settings.servo_damping * omega1;
+        gait::drive_joint(leg.assembly.hip, rate, torque, settings.servo_speed);
+        gait::set_motor(leg.assembly.knee, 0.0, 0.0);
+        report.push = error.to_degrees();
+        report.foot = gait::controlled_foot(leg.ik, pose.hip, pose.a1, pose.a2);
+    } else {
+        let Some((a1, a2)) = gait::solve_ik(
+            pose.hip,
+            target,
+            leg.ik.l1,
+            leg.ik.l2,
+            leg.ik.theta0,
+            leg.ik.phi0,
+            pose.a1,
+        ) else {
+            return report;
+        };
 
-    report.foot = gait::controlled_foot(leg.ik, pose.hip, a1, a2);
+        // A PD servo: the angle error moves the joint, the joint's own speed brakes it. Without the
+        // brake the hull bounces around the target instead of settling onto its legs.
+        let thigh = gait::wrap_angle(a1 - pose.a1);
+        let calf = gait::wrap_angle(a2 - pose.a2) - thigh;
+        let hip_rate = settings.servo_gain * thigh - settings.servo_damping * omega1;
+        let knee_rate = settings.servo_gain * calf - settings.servo_damping * (omega2 - omega1);
+        gait::drive_joint(leg.assembly.hip, hip_rate, torque, settings.servo_speed);
+        gait::drive_joint(leg.assembly.knee, knee_rate, torque, settings.servo_speed);
+
+        report.foot = gait::controlled_foot(leg.ik, pose.hip, a1, a2);
+    }
     report.error = gait::distance(report.foot, target);
 
     // A planted foot must not creep with the hull: zero the calf's velocity every frame, so the
     // hull has to rotate over the held foot instead of sliding over it. The swing releases it.
-    if stance && settings.stance_grip && report.error <= settings.stance_grip_gap {
+    // A pushing stance grips the foot even before the servo has reached it, or the push would
+    // simply drag the foot along.
+    let grip = settings.stance_grip
+        && stance
+        && (settings.stance_push_degrees > 0.0 || report.error <= settings.stance_grip_gap);
+    if grip {
         gait::hold_body(leg.assembly.calf);
     }
 
@@ -405,8 +444,11 @@ fn arm(creature: usize, settings: &config::Gait) -> Option<Walk> {
     for assembly in gait::assemblies(creature) {
         let oid = mem::oid(assembly.thigh).unwrap_or("?");
         let hip = gait::hip_point(assembly);
+        let thigh_tag =
+            designation::of(assembly.thigh).map_or("none", |(_, corner)| corner.label());
+        let calf_tag = designation::of(assembly.calf).map_or("none", |(_, corner)| corner.label());
         log::info!(
-            "hf_walkers: trot found {oid} at hip ({:.1}, {:.1})",
+            "hf_walkers: trot found {oid} at hip ({:.1}, {:.1}); thigh {thigh_tag}, calf {calf_tag}",
             hip.map_or(f32::NAN, |point| point.x),
             hip.map_or(f32::NAN, |point| point.y)
         );
@@ -430,13 +472,15 @@ fn arm(creature: usize, settings: &config::Gait) -> Option<Walk> {
     };
     let legs = picked
         .into_iter()
-        .map(|(assembly, offset)| Leg {
+        .map(|(assembly, offset, corner)| Leg {
             assembly,
             ik: empty,
             plant: Vec2 { x: 0.0, y: 0.0 },
             from: Vec2 { x: 0.0, y: 0.0 },
             to: Vec2 { x: 0.0, y: 0.0 },
             offset,
+            corner,
+            stance_a1: None,
             stance: true,
             strut_hz_rest: 0.0,
             last_a1: 0.0,
@@ -485,10 +529,10 @@ fn take_models(walk: &mut Walk) -> bool {
         leg.strut_hz_rest = gait::strut_frequency(leg.assembly.hip_strut);
         leg.last_a1 = gait::body_angle(leg.assembly.thigh).unwrap_or(0.0);
         leg.last_a2 = gait::body_angle(leg.assembly.calf).unwrap_or(0.0);
-        seen.push((index, leg.assembly, leg.offset, ik));
+        seen.push((index, leg.assembly, leg.offset, ik, leg.corner));
     }
 
-    for (index, assembly, offset, ik) in seen {
+    for (index, assembly, offset, ik, corner) in seen {
         // The numbers that decide whether the leg can carry the hull at all: the ground under the
         // hip, the leg's own reach, and the gap between them. The foot's own clearance says whether
         // the planted point is touching the terrain or hanging above it.
@@ -505,10 +549,10 @@ fn take_models(walk: &mut Walk) -> bool {
             None => (f32::NAN, f32::NAN, f32::NAN),
         };
         log::info!(
-            "hf_walkers: trot leg {index} (group {}, phase {offset:.2}) planted at ({:.1}, {:.1}), \
+            "hf_walkers: trot leg {index} ({} phase {offset:.2}) planted at ({:.1}, {:.1}), \
              foot {foot_gap:.1} above the ground, thigh {:.1} + calf {:.1} units; hip {hip_height:.1} \
              above the ground, reach {:.1} -> {:.1}",
-            if offset > 0.25 { "b" } else { "a" },
+            corner.map_or("undesignated,", |corner| corner.label()),
             ik.start.x,
             ik.start.y,
             ik.l1,
@@ -525,14 +569,19 @@ fn take_models(walk: &mut Walk) -> bool {
     true
 }
 
-/// The legs to walk, each with its phase offset, as `(assembly, offset)`.
+/// The legs to walk, each with its phase offset and its designation corner.
 ///
-/// A **designated** leg (its thigh part name listed in `gait.legs`) takes its phase from its diagonal
-/// group and only designated legs walk. Otherwise the legs are picked by hip position: the two legs at
-/// one hip are the near and far copy of one visible leg, the diagonal pairs share a phase, and a
-/// two-leg walker gets one leg per hip, half a cycle apart.
-fn pick_legs(creature: usize, settings: &config::Gait) -> Vec<(Assembly, f32)> {
+/// The editor designation is authoritative: a leg part's `m_logic_i1` names its corner, and the
+/// corner fixes the diagonal phase (`FRONT_RIGHT` with `BACK_LEFT`, the other diagonal half a cycle
+/// later). Without a designation the old paths still work: the `gait.legs` name map, then the hip
+/// positions.
+fn pick_legs(creature: usize, settings: &config::Gait) -> Vec<(Assembly, f32, Option<Corner>)> {
     let all = gait::assemblies(creature);
+    if let Some(picked) = designated_by_field(&all) {
+        log::info!("hf_walkers: trot legs come from the editor designation");
+        return picked;
+    }
+
     if !settings.legs.is_empty() {
         if let Some(picked) = designated(&all, settings) {
             return picked;
@@ -543,9 +592,46 @@ fn pick_legs(creature: usize, settings: &config::Gait) -> Vec<(Assembly, f32)> {
     positioned(&all)
 }
 
+/// The legs whose parts carry an editor designation, each phased by its corner.
+fn designated_by_field(all: &[Assembly]) -> Option<Vec<(Assembly, f32, Option<Corner>)>> {
+    let mut picked = Vec::new();
+    for assembly in all {
+        let thigh = designation::of(assembly.thigh);
+        let calf = designation::of(assembly.calf);
+
+        if let (Some((Segment::Thigh, thigh_corner)), Some((Segment::Calf, calf_corner))) =
+            (thigh, calf)
+        {
+            if thigh_corner != calf_corner {
+                log::warn!(
+                    "hf_walkers: a leg is tagged {} on the thigh and {} on the calf; using the \
+                     thigh",
+                    thigh_corner.label(),
+                    calf_corner.label()
+                );
+            }
+        }
+
+        let corner = match (thigh, calf) {
+            (Some((Segment::Thigh, corner)), _) => Some(corner),
+            (_, Some((Segment::Calf, corner))) => Some(corner),
+            _ => None,
+        };
+        let Some(corner) = corner else {
+            continue;
+        };
+        picked.push((*assembly, corner.phase(), Some(corner)));
+    }
+
+    (!picked.is_empty()).then_some(picked)
+}
+
 /// The legs whose thigh part name is listed in `gait.legs`, each in its group.
-fn designated(all: &[Assembly], settings: &config::Gait) -> Option<Vec<(Assembly, f32)>> {
-    let mut picked: Vec<(Assembly, f32)> = Vec::new();
+fn designated(
+    all: &[Assembly],
+    settings: &config::Gait,
+) -> Option<Vec<(Assembly, f32, Option<Corner>)>> {
+    let mut picked: Vec<(Assembly, f32, Option<Corner>)> = Vec::new();
     for assembly in all {
         let Some(oid) = mem::oid(assembly.thigh) else {
             continue;
@@ -557,14 +643,14 @@ fn designated(all: &[Assembly], settings: &config::Gait) -> Option<Vec<(Assembly
         else {
             continue;
         };
-        picked.push((*assembly, group.offset()));
+        picked.push((*assembly, group.offset(), None));
     }
 
     (!picked.is_empty()).then_some(picked)
 }
 
 /// Legs picked and phased by hip position.
-fn positioned(all: &[Assembly]) -> Vec<(Assembly, f32)> {
+fn positioned(all: &[Assembly]) -> Vec<(Assembly, f32, Option<Corner>)> {
     let mut all: Vec<(f32, usize, Assembly)> = all
         .iter()
         .filter_map(|assembly| gait::hip_point(*assembly).map(|hip| (hip.x, 0, *assembly)))
@@ -593,7 +679,7 @@ fn positioned(all: &[Assembly]) -> Vec<(Assembly, f32)> {
     let mut picked = Vec::new();
     for (group_index, group) in groups.iter().enumerate() {
         for (leg_index, assembly) in group.iter().take(2).enumerate() {
-            picked.push((*assembly, diagonal_offset(group_index, leg_index)));
+            picked.push((*assembly, diagonal_offset(group_index, leg_index), None));
         }
     }
 
@@ -661,13 +747,14 @@ fn log_frame(walk: &Walk, report: &[Report], held: Option<f32>) {
     );
     for (index, leg) in report.iter().enumerate() {
         let what = if leg.stance {
-            "stance".to_owned()
+            format!("stance push {:.0}deg", leg.push)
         } else {
             format!("swing {:.2}", leg.phase)
         };
+        let corner = leg.corner.map_or("-", |corner| corner.label());
         let clearance = gait::ground_under(leg.foot.x) - leg.foot.y;
         line.push_str(&format!(
-            " | {index} {what} foot ({:.1}, {:.1}) -> ({:.1}, {:.1}) err {:.2} clr {:.1}",
+            " | {index} {what} {corner} foot ({:.1}, {:.1}) -> ({:.1}, {:.1}) err {:.2} clr {:.1}",
             leg.foot.x, leg.foot.y, leg.target.x, leg.target.y, leg.error, clearance
         ));
     }
@@ -683,7 +770,8 @@ fn log_setup(walk: &Walk, settings: &config::Gait) {
     let hull = crate::battle::creature_world_point(walk.creature);
     log::info!(
         "hf_walkers: trot armed on {:#x}: stride {:.1}, period {:.1} s, duty {:.2}, lift {:.1}, \
-         stance grip {} (gap {:.1}), keys {}/{} (vk {}/{})",
+         stance grip {} (gap {:.1}), steps lead/trail {:+.2}/{:+.2} of stride, stance push {:.0} deg, \
+         keys {}/{} (vk {}/{})",
         walk.creature,
         settings.stride,
         settings.period,
@@ -691,6 +779,9 @@ fn log_setup(walk: &Walk, settings: &config::Gait) {
         settings.lift,
         if settings.stance_grip { "on" } else { "off" },
         settings.stance_grip_gap,
+        settings.leading_step,
+        settings.trailing_step,
+        settings.stance_push_degrees,
         settings.left_key,
         settings.right_key,
         vk(settings.left_key.trim()),

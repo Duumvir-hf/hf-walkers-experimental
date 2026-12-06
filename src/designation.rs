@@ -68,6 +68,63 @@ use windows_sys::Win32::{
 
 use crate::{config, mem, snapshot};
 
+/// Which half of a leg a part is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Segment {
+    Thigh,
+    Calf,
+}
+
+/// Where a leg sits on the hull.
+///
+/// Front/back is the hip's position along the walking axis; right/left is the near or far copy of
+/// the same 2D position (the twins that only differ in render depth).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Corner {
+    FrontRight,
+    FrontLeft,
+    BackRight,
+    BackLeft,
+}
+
+impl Corner {
+    pub(crate) fn is_front(self) -> bool {
+        matches!(self, Self::FrontRight | Self::FrontLeft)
+    }
+
+    pub(crate) fn is_right(self) -> bool {
+        matches!(self, Self::FrontRight | Self::BackRight)
+    }
+
+    /// The diagonal trot phase: `FRONT_RIGHT` with `BACK_LEFT`, `FRONT_LEFT` with `BACK_RIGHT`.
+    pub(crate) fn phase(self) -> f32 {
+        if self.is_front() == self.is_right() {
+            0.0
+        } else {
+            0.5
+        }
+    }
+
+    /// True when this corner is on the leading side of the hull for a walk toward `direction`.
+    pub(crate) fn leads(self, direction: f32) -> bool {
+        if direction >= 0.0 {
+            self.is_front()
+        } else {
+            !self.is_front()
+        }
+    }
+
+    /// A short name for the log lines.
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::FrontRight => "front-right",
+            Self::FrontLeft => "front-left",
+            Self::BackRight => "back-right",
+            Self::BackLeft => "back-left",
+        }
+    }
+}
+
 /// `VideoTask_RenderEditorScene`, right after `CALL Editor_DrawShipInfoOverlay`: the RIP-relative
 /// `MOV RCX, [0x143a13950]` that follows the `MOV DL,1` (`0x140303fb9`).
 pub(crate) const SITE: usize = 0x1_4030_3fbb;
@@ -291,6 +348,48 @@ pub(crate) fn designation_name(step: i32) -> &'static str {
     DESIGNATIONS.get(step).copied().unwrap_or("none")
 }
 
+/// The eight designations in cycle order, which is also the stored order (`1..=8`).
+const ROLES: [(Segment, Corner); 8] = [
+    (Segment::Thigh, Corner::FrontRight),
+    (Segment::Thigh, Corner::FrontLeft),
+    (Segment::Thigh, Corner::BackRight),
+    (Segment::Thigh, Corner::BackLeft),
+    (Segment::Calf, Corner::FrontRight),
+    (Segment::Calf, Corner::FrontLeft),
+    (Segment::Calf, Corner::BackRight),
+    (Segment::Calf, Corner::BackLeft),
+];
+
+/// The stored step for a segment and corner (`1..=8`), the write side of the table.
+///
+/// The editor cycles by step, so only the tests map a role back to its step.
+#[cfg(test)]
+pub(crate) fn step_of(segment: Segment, corner: Corner) -> i32 {
+    ROLES
+        .iter()
+        .position(|role| *role == (segment, corner))
+        .map_or(0, |index| index as i32 + 1)
+}
+
+/// Splits a stored step into its segment and corner, or `None` for "no designation".
+pub(crate) fn parse(step: i32) -> Option<(Segment, Corner)> {
+    let index = usize::try_from(step).ok()?.checked_sub(1)?;
+    ROLES.get(index).copied()
+}
+
+/// Reads a leg part's designation from `Body.m_logic_i1`.
+///
+/// A part that is not readable, or whose stored value is outside the table, has no designation.
+pub(crate) fn of(part: usize) -> Option<(Segment, Corner)> {
+    if part == 0 || !mem::readable(part + BODY_DESIGNATION, 4) {
+        return None;
+    }
+
+    // SAFETY: the field was just proved readable.
+    let step = unsafe { mem::read::<i32>(part + BODY_DESIGNATION) };
+    parse(step)
+}
+
 /// The part's local position for the log line, or `(NaN, NaN)`.
 fn position(part: usize) -> (f32, f32) {
     if !mem::readable(part + BODY_POSITION, 8) {
@@ -418,5 +517,39 @@ mod tests {
         assert_eq!(designation_name(-1), "none");
         assert_eq!(designation_name(9), "none");
         assert_eq!(designation_name(3), "THIGH_BACK_RIGHT");
+    }
+
+    #[test]
+    fn every_step_parses_and_writes_back() {
+        for step in 1..=8 {
+            let (segment, corner) = parse(step).expect("a step in the table parses");
+            assert_eq!(step_of(segment, corner), step);
+            assert!(!designation_name(step).is_empty());
+        }
+        assert_eq!(parse(0), None, "no designation");
+        assert_eq!(parse(9), None, "out of the table");
+        assert_eq!(parse(-3), None, "hand-edited");
+    }
+
+    #[test]
+    fn the_diagonal_pairs_share_a_phase() {
+        // Front-right with back-left, front-left with back-right.
+        assert_eq!(Corner::FrontRight.phase(), 0.0);
+        assert_eq!(Corner::BackLeft.phase(), 0.0);
+        assert_eq!(Corner::FrontLeft.phase(), 0.5);
+        assert_eq!(Corner::BackRight.phase(), 0.5);
+    }
+
+    #[test]
+    fn the_leading_corner_follows_the_walk_direction() {
+        // Forward: the front is leading. Backward: the back is leading.
+        assert!(Corner::FrontRight.leads(1.0));
+        assert!(Corner::FrontLeft.leads(1.0));
+        assert!(!Corner::BackRight.leads(1.0));
+        assert!(!Corner::BackLeft.leads(1.0));
+
+        assert!(!Corner::FrontRight.leads(-1.0));
+        assert!(Corner::BackRight.leads(-1.0));
+        assert!(Corner::BackLeft.leads(-1.0));
     }
 }
