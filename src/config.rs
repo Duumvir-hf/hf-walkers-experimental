@@ -47,10 +47,13 @@
 //!     "strut_hz": 1.0,
 //!     "stance_grip": true,
 //!     "stance_grip_gap": 2.0,
-//!     "leading_step": 1.0,
+//!     "leading_step": 0.5,
 //!     "trailing_step": 0.0,
-//!     "stance_pull": 4.0,
+//!     "stance_pull": 5.0,
 //!     "stance_pin": true,
+//!     "thigh_cone_degrees": 45.0,
+//!     "calf_in_degrees": 90.0,
+//!     "calf_out_degrees": 45.0,
 //!     "log_interval": 0.5
 //!   },
 //!   "legs": {
@@ -91,8 +94,10 @@
 //!   planted), `leading_step`/`trailing_step` are where the two legs of a group plant (in `stride`
 //!   units ahead of their own hips), `stance_pull` is how far a planted foot's target sits behind
 //!   its plant (the stance servo then pulls the hull over the pinned foot; `0` keeps the old
-//!   foot-at-the-plant stance), `stance_pin` teleports the foot back onto its plant every frame and
-//!   `log_interval` is the delay between log lines.
+//!   foot-at-the-plant stance), `stance_pin` teleports the foot back onto its plant every frame,
+//!   `thigh_cone_degrees` is how far a thigh may swing either side of its arming angle,
+//!   `calf_in_degrees`/`calf_out_degrees` are the knee's two halves (a 90/45 pair is the 2:1 cone),
+//!   and `log_interval` is the delay between log lines.
 //!
 //! * `verbose_logging` prints one line per walker and period with its ceiling, capacity and speed.
 //! * `start_sound` is the sample a walker fleet plays when it is ordered to move; vanilla's own
@@ -368,6 +373,12 @@ pub(crate) struct Gait {
     ///
     /// The velocity freeze alone only damps the creep; the pin is the hard clamp.
     pub(crate) stance_pin: bool,
+    /// How far the thigh may swing either side of its arming angle, in degrees (the movement cone).
+    pub(crate) thigh_cone_degrees: f32,
+    /// How far the knee may fold inwards from its arming angle, in degrees (the 2 in the 2:1 cone).
+    pub(crate) calf_in_degrees: f32,
+    /// How far the knee may unfold outwards from its arming angle, in degrees (the 1 in the 2:1 cone).
+    pub(crate) calf_out_degrees: f32,
     /// Delay between two log lines, in game seconds.
     pub(crate) log_interval: f32,
 }
@@ -393,6 +404,9 @@ impl Default for Gait {
             trailing_step: 0.0,
             stance_pull: 5.0,
             stance_pin: true,
+            thigh_cone_degrees: 45.0,
+            calf_in_degrees: 90.0,
+            calf_out_degrees: 45.0,
             log_interval: 0.5,
         }
     }
@@ -674,6 +688,15 @@ impl Config {
                     "gait.stance_pull: {} is not usable",
                     self.gait.stance_pull
                 ));
+            }
+            for (field, value) in [
+                ("thigh_cone_degrees", self.gait.thigh_cone_degrees),
+                ("calf_in_degrees", self.gait.calf_in_degrees),
+                ("calf_out_degrees", self.gait.calf_out_degrees),
+            ] {
+                if !value.is_finite() || !(0.0..=180.0).contains(&value) {
+                    errors.push(format!("gait.{field}: {value} must be 0..180 degrees"));
+                }
             }
             if self.gait.left_key.trim().is_empty() || self.gait.right_key.trim().is_empty() {
                 errors.push("gait: left_key and right_key must name a key".to_owned());

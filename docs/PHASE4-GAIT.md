@@ -564,6 +564,25 @@ folds 45 degrees and the thigh does not move. That is the expected one-joint-at-
 it means no joint was blocked or inverted at 45 degrees. The limits were then freed for the gait's
 larger swing.
 
+### Movement cones (2026-12-06)
+
+Freeing the design limits was necessary but not sufficient: the IK could solve to a backwards knee,
+and a stance whose feet hung in the air pulled the hull over with nothing to push against (the
+"possessed" tumble). Three rules now bound the gait:
+
+* **`thigh_cone_degrees` (45)**: the solved thigh angle is clamped to that many degrees either side
+  of the thigh's arming angle.
+* **`calf_in_degrees` (90) / `calf_out_degrees` (45)**: the knee's relative angle is clamped 90
+  degrees in the folding direction and 45 the other way (the 2:1 cone). The folding direction is
+  measured at arming (`knee_inward`: the calf-angle direction that brings the foot toward the hip),
+  so the same numbers work on the mirrored front and back legs.
+* **The stance pull only runs on a plant that sits on the terrain** (`ground - plant.y <=
+  stance_grip_gap`). A foot in the air is held, not pulled; the pull and the pin are skipped, so a
+  stilt rig or a leg out of reach cannot tumble the hull.
+
+`limbed()` in `walk.rs` does the clamping on the solved world angles, before the PD servo; the
+`(command angles)` are what the motors chase, so the leg never aims outside the cone.
+
 ## Damage and failure
 
 Legs are ordinary damageable parts.

@@ -52,6 +52,12 @@ struct Leg {
     offset: f32,
     /// The editor designation's corner, when the leg has one.
     corner: Option<Corner>,
+    /// The thigh's and calf's world angles at arming, the cone's zero.
+    rest_a1: f32,
+    rest_a2: f32,
+    /// `+1` when a larger calf angle brings the foot toward the hip (the knee folds inwards),
+    /// `-1` when it folds outwards.
+    knee_in: f32,
     /// Last frame's stance flag, for the transitions.
     stance: bool,
     /// The strut frequency the deployed pose had, restored while this leg carries the hull.
@@ -234,6 +240,50 @@ fn hull_angle(creature: usize) -> Option<f32> {
     gait::body_angle(frame)
 }
 
+/// Keeps a solved pose inside the leg's movement cone.
+///
+/// `thigh_cone` is symmetric around the rest thigh angle; `calf_in`/`calf_out` are the knee's two
+/// halves, measured from the rest relative angle, in the direction that folds the calf inwards
+/// (`knee_in`). Without this the free joints can solve to a backwards knee and the leg folds the
+/// wrong way.
+fn limbed(
+    a1: f32,
+    a2: f32,
+    rest_a1: f32,
+    rest_a2: f32,
+    knee_in: f32,
+    settings: &config::Gait,
+) -> (f32, f32) {
+    let cone = settings.thigh_cone_degrees.to_radians();
+    let inward = settings.calf_in_degrees.to_radians();
+    let outward = settings.calf_out_degrees.to_radians();
+
+    let thigh = gait::wrap_angle(a1 - rest_a1).clamp(-cone, cone);
+    let rest_relative = gait::wrap_angle(rest_a2 - rest_a1);
+    let relative = gait::wrap_angle((a2 - a1) - rest_relative);
+    let (low, high) = if knee_in >= 0.0 {
+        (-outward, inward)
+    } else {
+        (-inward, outward)
+    };
+    let relative = relative.clamp(low, high);
+
+    let thigh_angle = rest_a1 + thigh;
+    (thigh_angle, thigh_angle + rest_relative + relative)
+}
+
+/// Which way the knee folds inwards: `+1` when a larger calf angle brings the foot toward the hip,
+/// `-1` when a smaller one does.
+fn knee_inward(ik: Ik, hip: Vec2, a1: f32, a2: f32) -> f32 {
+    let rest = gait::distance(gait::foot_at(ik, hip, a1, a2), hip);
+    let bent = gait::distance(gait::foot_at(ik, hip, a1, a2 + 0.02), hip);
+    if bent < rest {
+        1.0
+    } else {
+        -1.0
+    }
+}
+
 /// A swing that starts and ends with zero velocity (both the horizontal lerp and the arc use it).
 fn smooth(u: f32) -> f32 {
     0.5 - 0.5 * (PI * u).cos()
@@ -331,16 +381,27 @@ fn drive(clock: f32, direction: f32, leg: &mut Leg, settings: &config::Gait, dt:
     }
     leg.stance = stance;
 
+    // A stance can only carry the hull when its foothold really sits on the terrain. With the feet
+    // in the air (a rig on stilts, a leg that cannot reach) a stance command would just tumble the
+    // hull, so such a leg is left alone.
+    let plant_ground = gait::ground_under(leg.plant.x);
+    let planted =
+        plant_ground.is_finite() && plant_ground - leg.plant.y <= settings.stance_grip_gap;
+
     let target = if stance {
         // The stance pulls the hull over the planted foot: its foot target slides behind the plant
         // as the stance progresses, so the leg has to work against it. With the foot pinned, the
         // leg cannot reach the target by moving the foot, so the servo moves the hull instead.
         // A front leg (foot ahead of its hip) shortens and pulls; a rear leg (foot under its hip)
         // extends and pushes; both move the hull toward the walk direction.
-        let progress = (phase / duty).clamp(0.0, 1.0);
-        Vec2 {
-            x: leg.plant.x - direction * settings.stance_pull * progress,
-            y: leg.plant.y,
+        if planted {
+            let progress = (phase / duty).clamp(0.0, 1.0);
+            Vec2 {
+                x: leg.plant.x - direction * settings.stance_pull * progress,
+                y: leg.plant.y,
+            }
+        } else {
+            leg.plant
         }
     } else {
         // Eased in time as well as in space, so the foot leaves and meets the ground with no
@@ -388,6 +449,11 @@ fn drive(clock: f32, direction: f32, leg: &mut Leg, settings: &config::Gait, dt:
     ) else {
         return report;
     };
+
+    // The design's own limits are only the deploy/retract ends; keep every leg inside a sane cone
+    // instead of letting the free joint fold backwards. The cone is relative to the pose measured
+    // at arming, so it is the same on both mirrored sides.
+    let (a1, a2) = limbed(a1, a2, leg.rest_a1, leg.rest_a2, leg.knee_in, settings);
 
     // A PD servo: the angle error moves the joint, the joint's own speed brakes it. Without the
     // brake the hull bounces around the target instead of settling onto its legs.
@@ -468,6 +534,9 @@ fn arm(creature: usize) -> Option<Walk> {
             to: Vec2 { x: 0.0, y: 0.0 },
             offset,
             corner,
+            rest_a1: 0.0,
+            rest_a2: 0.0,
+            knee_in: 1.0,
             stance: true,
             strut_hz_rest: 0.0,
             last_a1: 0.0,
@@ -516,6 +585,10 @@ fn take_models(walk: &mut Walk) -> bool {
         leg.strut_hz_rest = gait::strut_frequency(leg.assembly.hip_strut);
         leg.last_a1 = gait::body_angle(leg.assembly.thigh).unwrap_or(0.0);
         leg.last_a2 = gait::body_angle(leg.assembly.calf).unwrap_or(0.0);
+        leg.rest_a1 = leg.last_a1;
+        leg.rest_a2 = leg.last_a2;
+        let hip = gait::hip_point(leg.assembly).unwrap_or(ik.start);
+        leg.knee_in = knee_inward(ik, hip, leg.rest_a1, leg.rest_a2);
         seen.push((index, leg.assembly, leg.offset, ik, leg.corner));
     }
 
@@ -821,6 +894,55 @@ fn a_swing_starts_and_ends_without_speed() {
     let step = 1e-3_f32;
     assert!((smooth(step) - smooth(0.0)) / step < 0.01);
     assert!((smooth(1.0) - smooth(1.0 - step)) / step < 0.01);
+}
+
+#[test]
+fn the_cone_keeps_a_solved_pose_inside_it() {
+    let settings = config::Gait::default();
+    let rest_a1 = 1.5_f32;
+    let rest_a2 = 0.2_f32;
+    let cone = settings.thigh_cone_degrees.to_radians();
+    let inward = settings.calf_in_degrees.to_radians();
+    let outward = settings.calf_out_degrees.to_radians();
+    let rest_relative = gait::wrap_angle(rest_a2 - rest_a1);
+
+    // A thigh target far above the cone lands on the cone edge.
+    let (a1, _) = limbed(rest_a1 + 3.0, rest_a2, rest_a1, rest_a2, 1.0, &settings);
+    assert!((gait::wrap_angle(a1 - rest_a1) - cone).abs() < 1e-5);
+
+    // Knee folding inwards (larger angle with knee_in +1) stops at `calf_in`.
+    let (_, a2) = limbed(
+        rest_a1,
+        rest_a1 + rest_relative + 3.0,
+        rest_a1,
+        rest_a2,
+        1.0,
+        &settings,
+    );
+    assert!((gait::wrap_angle((a2 - rest_a1) - rest_relative) - inward).abs() < 1e-5);
+
+    // The same pose with the knee folding the other way stops at `calf_out`.
+    let (_, a2) = limbed(
+        rest_a1,
+        rest_a1 + rest_relative + 3.0,
+        rest_a1,
+        rest_a2,
+        -1.0,
+        &settings,
+    );
+    assert!((gait::wrap_angle((a2 - rest_a1) - rest_relative) - outward).abs() < 1e-5);
+
+    // Inside the cone nothing moves.
+    let (a1, a2) = limbed(
+        rest_a1 + 0.1,
+        rest_a2 + 0.1,
+        rest_a1,
+        rest_a2,
+        1.0,
+        &settings,
+    );
+    assert!((a1 - rest_a1 - 0.1).abs() < 1e-5);
+    assert!((a2 - rest_a2 - 0.1).abs() < 1e-5);
 }
 
 #[test]

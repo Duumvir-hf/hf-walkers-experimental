@@ -934,6 +934,15 @@ pub(crate) fn hip_point(assembly: Assembly) -> Option<Vec2> {
     local_to_world(assembly.thigh, shift)
 }
 
+/// The foot point a solved pose puts on the ground.
+///
+/// `theta0` is the knee pin's direction relative to the thigh's angle and `phi0` the foot point's
+/// direction relative to the calf's, both measured once at arming.
+pub(crate) fn foot_at(ik: Ik, hip: Vec2, a1: f32, a2: f32) -> Vec2 {
+    let knee = offset(hip, polar(ik.l1, a1 + ik.theta0));
+    offset(knee, polar(ik.l2, a2 + ik.phi0))
+}
+
 /// Solves the two-link leg for a foot target.
 ///
 /// `theta0` is the knee pin's direction relative to the thigh's angle and `phi0` the foot point's
