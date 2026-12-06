@@ -60,8 +60,6 @@ struct Leg {
     knee_in: f32,
     /// Last frame's stance flag, for the transitions.
     stance: bool,
-    /// The strut frequency the deployed pose had, restored while this leg carries the hull.
-    strut_hz_rest: f32,
     /// Previous frame's body angles, for the servo's damping term.
     last_a1: f32,
     last_a2: f32,
@@ -415,6 +413,8 @@ fn swing_progress(phase: f32, duty: f32) -> f32 {
 #[derive(Clone, Copy, Debug, Default)]
 struct Report {
     stance: bool,
+    /// A stance whose plant is not on the terrain: the motors are off and the leg just hangs.
+    passive: bool,
     foot: Vec2,
     target: Vec2,
     error: f32,
@@ -482,6 +482,8 @@ fn drive(
     let plant_ground = gait::ground_under(leg.plant.x);
     let planted =
         plant_ground.is_finite() && plant_ground - leg.plant.y <= settings.stance_grip_gap;
+    // A stance that is not on the terrain cannot carry the hull and must not drive the leg.
+    let passive = stance && !planted;
 
     let target = if stance {
         // The stance pulls the hull over the planted foot: its foot target slides behind the plant
@@ -510,6 +512,7 @@ fn drive(
 
     let mut report = Report {
         stance,
+        passive,
         target,
         phase,
         corner: leg.corner,
@@ -517,13 +520,12 @@ fn drive(
         ..Report::default()
     };
 
-    // A planted leg carries the hull, so its strut stays at the deployed stiffness (a stiff spring is
-    // what damps the stand-up); a swinging leg goes soft so the motor is not fought.
-    let strut_hz = if stance {
-        leg.strut_hz_rest
-    } else {
-        settings.strut_hz
-    };
+    // A driven leg has to move, so its struts are softened the way vanilla softens a leg that is
+    // walking (1 Hz) and their length is servoed every frame. The deployed stiffness (3-10 Hz) plus
+    // a per-frame length update turns the strut into a stiff lock that fights the motor and drags
+    // the hull up with the leg (the lift probe hit the same thing); standing on that lock is not a
+    // gait.
+    let strut_hz = settings.strut_hz;
     if strut_hz > 0.0 {
         gait::set_strut_frequency(leg.assembly.hip_strut, strut_hz);
         gait::set_strut_frequency(leg.assembly.knee_strut, strut_hz);
@@ -590,8 +592,15 @@ fn drive(
     let torque = gait::leg_torque(leg.assembly.thigh) * settings.torque_scale;
     let hip_rate = settings.servo_gain * thigh - settings.servo_damping * omega1;
     let knee_rate = settings.servo_gain * calf - settings.servo_damping * (omega2 - omega1);
-    gait::drive_joint(leg.assembly.hip, hip_rate, torque, settings.servo_speed);
-    gait::drive_joint(leg.assembly.knee, knee_rate, torque, settings.servo_speed);
+    if passive {
+        // A stance with no terrain under its plant has nothing to push against; driving it toward
+        // the plant only torques the hull around (the 16:44 log lifted it 12 units). Let it hang.
+        gait::set_motor(leg.assembly.hip, 0.0, 0.0);
+        gait::set_motor(leg.assembly.knee, 0.0, 0.0);
+    } else {
+        gait::drive_joint(leg.assembly.hip, hip_rate, torque, settings.servo_speed);
+        gait::drive_joint(leg.assembly.knee, knee_rate, torque, settings.servo_speed);
+    }
 
     report.foot = gait::foot_point(leg.assembly.calf).unwrap_or_default();
     report.error = gait::distance(report.foot, target);
@@ -600,7 +609,7 @@ fn drive(
     // holds the foot point on the plant outright, which is what turns the stance servo into a pull
     // on the hull instead of a slide of the foot. The swing releases it.
     let gap = gait::distance(report.foot, leg.plant);
-    if stance && settings.stance_grip && gap <= settings.stance_grip_gap {
+    if stance && !passive && settings.stance_grip && gap <= settings.stance_grip_gap {
         if settings.stance_pin {
             gait::pin_foot(leg.assembly.calf, leg.plant);
         }
@@ -655,7 +664,6 @@ fn arm(creature: usize) -> Option<Walk> {
             rest_a2: 0.0,
             knee_in: 1.0,
             stance: true,
-            strut_hz_rest: 0.0,
             last_a1: 0.0,
             last_a2: 0.0,
         })
@@ -709,7 +717,6 @@ fn take_models(walk: &mut Walk) -> bool {
         leg.from = plant;
         leg.to = plant;
         leg.stance = true;
-        leg.strut_hz_rest = gait::strut_frequency(leg.assembly.hip_strut);
         leg.last_a1 = gait::body_angle(leg.assembly.thigh).unwrap_or(0.0);
         leg.last_a2 = gait::body_angle(leg.assembly.calf).unwrap_or(0.0);
         leg.rest_a1 = leg.last_a1;
@@ -902,7 +909,9 @@ fn log_frame(walk: &Walk, report: &[Report], held: Option<f32>) {
         walk.elapsed, walk.direction
     );
     for (index, leg) in report.iter().enumerate() {
-        let what = if leg.stance {
+        let what = if leg.passive {
+            "passive".to_owned()
+        } else if leg.stance {
             "stance".to_owned()
         } else {
             format!("swing {:.2}", leg.phase)
