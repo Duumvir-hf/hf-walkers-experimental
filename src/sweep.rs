@@ -64,7 +64,7 @@ pub(crate) fn tick(config: &'static Config, dt: f32) {
 
     // Every write waits for the battle ground: on the squad card and during the parachute drop the
     // ship sits far above the terrain, and the joints of a pre-battle ship are about to be replaced.
-    if !crate::walk::on_ground(creature) {
+    if settings.wait_for_ground && !crate::walk::on_ground(creature) {
         release(true);
         return;
     }

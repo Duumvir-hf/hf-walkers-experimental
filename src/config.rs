@@ -21,6 +21,7 @@
 //!   "capacity_exponent": 0.5,
 //!   "lift_probe": {
 //!     "enabled": false,
+//!     "wait_for_ground": true,
 //!     "leg": 0,
 //!     "mode": "hip",
 //!     "lift_degrees": 25.0,
@@ -66,9 +67,12 @@
 //!
 //! * `lift_probe` is the phase-4 single-leg diagnostic.
 //!   `enabled` installs a physics-frame hook that lifts one leg and puts it back down, logging the
-//!   pose; `leg` picks the assembly (zero-based, the ship's own part order), `mode` is `hip` (one
-//!   revolute turns by `lift_degrees`) or `ik` (both joints follow the foot point a `foot_lift`
-//!   units up and back), `seconds` how long one stroke takes (up, and the same back down),
+//!   pose; `wait_for_ground` makes it wait until the ship stands on the battle terrain (`false` runs
+//!   it wherever the ship is shown, e.g. a free-hanging leg on a stilt rig); `leg` picks the assembly
+//!   (zero-based, the ship's own part order), `mode` is `hip` (one revolute turns by `lift_degrees`)
+//!   or `ik` (both joints follow the foot point a `foot_lift`
+//!   units up and back) or `sweep` (every leg joint 45 degrees and back, one at a time), `seconds`
+//!   how long one stroke takes (up, and the same back down),
 //!   `hold_seconds` how long the leg is held at the top, `torque_scale` the motor torque as a
 //!   multiple of the leg's own `m_mdl_leg_force`, `strut_hz` the strut spring frequency while the
 //!   leg moves (`0` leaves vanilla's) and `log_interval` the delay between sample lines.
@@ -404,6 +408,12 @@ pub(crate) enum Mode {
 pub(crate) struct LiftProbe {
     /// Whether the probe runs at all; `false` also means the physics hook is not installed.
     pub(crate) enabled: bool,
+    /// Wait for the walker to stand on the battle terrain before probing.
+    ///
+    /// `false` lets the sweep and the lift probe run wherever the ship is shown (the squad card, a
+    /// parachute drop, a rig on stilts whose hips stand too high for the ground check). It is the
+    /// honest way to watch a free-hanging leg, but the run can finish before the battle starts.
+    pub(crate) wait_for_ground: bool,
     /// Which leg assembly to lift, counted from zero in the ship's own part order.
     pub(crate) leg: u32,
     /// `hip` turns one revolute, `ik` solves both joints for a foot target.
@@ -431,6 +441,7 @@ impl Default for LiftProbe {
     fn default() -> Self {
         Self {
             enabled: false,
+            wait_for_ground: true,
             leg: 0,
             mode: Mode::Hip,
             lift_degrees: 25.0,

@@ -355,7 +355,7 @@ fn arm(config: &'static config::Config) -> Option<Probe> {
 
     // Never drive a pre-battle ship: the squad card and the parachute drop put it far above the
     // terrain, and the joints it shows are replaced when the battle really spawns it.
-    if !crate::walk::on_ground(creature) {
+    if config.lift_probe.wait_for_ground && !crate::walk::on_ground(creature) {
         return None;
     }
 

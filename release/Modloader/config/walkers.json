@@ -19,6 +19,7 @@
   "designation_key": "TAB",
   "lift_probe": {
     "enabled": false,
+    "wait_for_ground": true,
     "leg": 0,
     "mode": "hip",
     "lift_degrees": 25.0,

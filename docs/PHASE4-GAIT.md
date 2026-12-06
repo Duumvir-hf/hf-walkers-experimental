@@ -537,10 +537,13 @@ so a joint whose motor order is inverted shows up as a negative measured stroke.
   `+ commanded, moved <delta> deg (INVERTED)` when the joint went the other way; a final line lists
   every joint that turned against a positive command. A joint at a limit reports `moved +0.0`.
 * It never touches the hull: the motors and the joint angles only.
-* It **waits for the battle ground** (`walk::on_ground`, the same gate as the trot) and drops the run
-  the moment the walker changes or the ship is not standing, so it cannot drive the squad card or a
-  parachute drop. Before every write it re-checks that the joint is still one of the creature's
-  assemblies; a joint that a re-spawn replaced is never touched again (the 12-06 crash).
+* It **waits for the battle ground** (`walk::on_ground`, the same gate as the trot) when
+  `lift_probe.wait_for_ground` is true (the default), and drops the run the moment the walker changes
+  or the ship is not standing, so it cannot drive the squad card or a parachute drop. Set
+  `wait_for_ground: false` to probe a free-hanging leg on a rig on stilts (the hips of such a rig
+  stand too high for the ground check); the run can then start and finish before the battle.
+  Before every write it re-checks that the joint is still one of the creature's assemblies; a joint
+  that a re-spawn replaced is never touched again (the 12-06 crash).
 
 ## Damage and failure
 
