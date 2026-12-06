@@ -217,15 +217,23 @@ pub(crate) fn tick(config: &'static config::Config, dt: f32) {
         hull_angle(walk.creature).map_or(0.0, |angle| gait::wrap_angle(angle - walk.angle_start));
 
     let mut report: Vec<Report> = Vec::with_capacity(walk.legs.len());
-    for leg in walk.legs.iter_mut() {
-        report.push(drive(
-            walk.clock,
-            walk.direction,
-            hull_delta,
-            leg,
-            settings,
-            dt,
-        ));
+    for (index, leg) in walk.legs.iter_mut().enumerate() {
+        if is_active(index, settings) {
+            report.push(drive(
+                walk.clock,
+                walk.direction,
+                hull_delta,
+                leg,
+                settings,
+                dt,
+            ));
+        } else {
+            // Left exactly as the gear deployed it: motors off, deployed struts, no pin.
+            report.push(Report {
+                idle: true,
+                ..Report::default()
+            });
+        }
     }
 
     if walk.elapsed >= walk.last_log + settings.log_interval {
@@ -404,6 +412,11 @@ fn is_stance(phase: f32, duty: f32) -> bool {
     phase < duty
 }
 
+/// True when the gait drives this leg; `active_leg < 0` means every leg.
+fn is_active(index: usize, settings: &config::Gait) -> bool {
+    settings.active_leg < 0 || index as i32 == settings.active_leg
+}
+
 /// How far through its swing the leg is, `0..1`.
 fn swing_progress(phase: f32, duty: f32) -> f32 {
     ((phase - duty) / (1.0 - duty)).clamp(0.0, 1.0)
@@ -415,6 +428,8 @@ struct Report {
     stance: bool,
     /// A stance whose plant is not on the terrain: the motors are off and the leg just hangs.
     passive: bool,
+    /// The leg is left exactly as the gear deployed it (the single-leg diagnosis).
+    idle: bool,
     foot: Vec2,
     target: Vec2,
     error: f32,
@@ -909,6 +924,10 @@ fn log_frame(walk: &Walk, report: &[Report], held: Option<f32>) {
         walk.elapsed, walk.direction
     );
     for (index, leg) in report.iter().enumerate() {
+        if leg.idle {
+            line.push_str(&format!(" | {index} idle"));
+            continue;
+        }
         let what = if leg.passive {
             "passive".to_owned()
         } else if leg.stance {
@@ -945,9 +964,14 @@ fn log_frame(walk: &Walk, report: &[Report], held: Option<f32>) {
 /// The one-time setup line.
 fn log_setup(walk: &Walk, settings: &config::Gait) {
     let hull = crate::battle::creature_world_point(walk.creature);
+    let active = if settings.active_leg < 0 {
+        "every leg".to_owned()
+    } else {
+        format!("leg #{} only (the others are idle)", settings.active_leg)
+    };
     log::info!(
-        "hf_walkers: trot armed on {:#x}: stride {:.1}, period {:.1} s, duty {:.2}, lift {:.1}, \
-         stance grip {} (gap {:.1}), pin {}, steps lead/trail {:+.2}/{:+.2} of stride, \
+        "hf_walkers: trot armed on {:#x}: {active}, stride {:.1}, period {:.1} s, duty {:.2}, \
+         lift {:.1}, stance grip {} (gap {:.1}), pin {}, steps lead/trail {:+.2}/{:+.2} of stride, \
          stance pull {:.1}, keys {}/{} (vk {}/{})",
         walk.creature,
         settings.stride,
@@ -1042,6 +1066,18 @@ fn a_swing_starts_and_ends_without_speed() {
     let step = 1e-3_f32;
     assert!((smooth(step) - smooth(0.0)) / step < 0.01);
     assert!((smooth(1.0) - smooth(1.0 - step)) / step < 0.01);
+}
+
+#[test]
+fn the_active_leg_switch_drives_one_leg_or_every_leg() {
+    let mut settings = config::Gait::default();
+    assert_eq!(settings.active_leg, -1);
+    assert!(is_active(0, &settings) && is_active(3, &settings));
+
+    settings.active_leg = 2;
+    assert!(!is_active(0, &settings));
+    assert!(is_active(2, &settings));
+    assert!(!is_active(3, &settings));
 }
 
 #[test]

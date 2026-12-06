@@ -35,6 +35,7 @@
 //!   },
 //!   "gait": {
 //!     "enabled": false,
+//!     "active_leg": -1,
 //!     "left_key": "A",
 //!     "right_key": "D",
 //!     "stride": 24.0,
@@ -320,6 +321,12 @@ impl Default for Config {
 pub(crate) struct Gait {
     /// Whether the trot runs; `false` also means the physics hook is not installed for it.
     pub(crate) enabled: bool,
+    /// Drive only this leg (index in the designation table's order) and leave the others exactly as
+    /// the gear deployed them; `-1` drives every leg.
+    ///
+    /// This is the single-leg diagnosis: with one leg walking and three idle, the hull is held by the
+    /// vanilla struts, so a leg that cannot plant or that throws the hull shows up on its own.
+    pub(crate) active_leg: i32,
     /// Key that walks toward -x.
     pub(crate) left_key: String,
     /// Key that walks toward +x.
@@ -387,6 +394,7 @@ impl Default for Gait {
     fn default() -> Self {
         Self {
             enabled: false,
+            active_leg: -1,
             left_key: "A".to_owned(),
             right_key: "D".to_owned(),
             stride: 24.0,
@@ -641,6 +649,12 @@ impl Config {
             }
         }
         if self.gait.enabled {
+            if self.gait.active_leg < -1 {
+                errors.push(format!(
+                    "gait.active_leg: {} must be -1 (every leg) or a leg index",
+                    self.gait.active_leg
+                ));
+            }
             for (field, value) in [
                 ("stride", self.gait.stride),
                 ("period", self.gait.period),
