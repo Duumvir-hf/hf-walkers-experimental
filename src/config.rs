@@ -16,6 +16,7 @@
 //!   "battle_engines": ["MDL_ENGINE_ARMORED_CORE"],
 //!   "spawn_clearance": 10.0,
 //!   "deploy_gear_on_spawn": true,
+//!   "free_leg_limits": true,
 //!   "mixed_fleet_warning": "MIXED ALTITUDE FLEET IMMOBILE - PLEASE SPLIT FLEET",
 //!   "mass_per_leg_force": 10.0,
 //!   "capacity_exponent": 0.5,
@@ -112,6 +113,9 @@
 //! * `spawn_clearance` is how far above the surface a walker is placed when it spawns in a battle.
 //! * `deploy_gear_on_spawn` makes that spawn put the legs down instead of folding them; `false`
 //!   keeps vanilla's airborne spawn with folded gear.
+//! * `free_leg_limits` clears the angular limit of every walker leg's hip and knee when the ship
+//!   spawns, so a gait can swing a joint past the design's deploy/retract ends; their min/max values
+//!   are left alone for the vanilla gear snap.
 //! * `mixed_fleet_warning` is drawn over a fleet that mixes walkers and flying ships; it is visual
 //!   only, writes nothing, and an empty string turns it off.
 //! * `mass_per_leg_force` is how much ship mass one point of `m_mdl_leg_force` carries at the legs'
@@ -247,6 +251,12 @@ pub(crate) struct Config {
     ///
     /// `false` keeps vanilla's airborne spawn, where the ship falls with its gear folded.
     pub(crate) deploy_gear_on_spawn: bool,
+    /// Remove the angular limit from every walker leg's hip and knee when the ship spawns.
+    ///
+    /// The design's limits are the deploy and retract ends; a gait needs the joints to swing past
+    /// them. Only landing-gear joints (`m_logic == 400`) are touched, and their min/max values stay
+    /// as they are so the vanilla gear snap still finds its deployed pose.
+    pub(crate) free_leg_limits: bool,
     /// Text drawn over a fleet that mixes walkers and flying ships.
     ///
     /// Purely visual: nothing is written to the game and orders are not touched.
@@ -287,6 +297,7 @@ impl Default for Config {
             battle_engines: Vec::new(),
             spawn_clearance: 10.0,
             deploy_gear_on_spawn: true,
+            free_leg_limits: true,
             mixed_fleet_warning: "MIXED ALTITUDE FLEET IMMOBILE - PLEASE SPLIT FLEET".to_owned(),
             mass_per_leg_force: 5000.0,
             capacity_exponent: 0.5,

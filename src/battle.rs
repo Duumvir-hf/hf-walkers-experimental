@@ -117,6 +117,12 @@ const JOINT_STATE: usize = 0x48;
 const JOINT_LINK_B_NODE: usize = 0x88;
 const JOINT_B2: usize = 0xc8;
 const JOINT_TYPE: usize = 0xd0;
+/// `Joint.angleEnable`: whether the revolute enforces `angleMin`/`angleMax`.
+///
+/// `Joint_CreateB2Joint` copies it into the b2 def's `enableLimit`.
+const JOINT_ANGLE_ENABLE: usize = 0xf4;
+/// `b2RevoluteJoint::m_enableLimit`, the live copy the solver tests.
+const B2_ENABLE_LIMIT: usize = 0xac;
 const JOINT_CW: usize = 0x110;
 const JOINT_SIZE: usize = 0x118;
 /// `b2DistanceJoint::m_frequencyHz`.
@@ -352,6 +358,15 @@ fn deploy_legs(creature: usize) -> usize {
         flip_cw(*joint);
     }
 
+    // A walker's gait needs the whole circle; the design's limits are only the deploy/retract ends.
+    // The limit *values* stay (the gear snap above used them), only the enable flag is cleared, in
+    // the game joint and in the live b2 revolute the solver reads.
+    if free_leg_limits() {
+        for joint in &joints {
+            free_angle_limit(*joint);
+        }
+    }
+
     // The snap writes the retracted state and the retracted strut stiffness; both are put back to
     // what the vanilla deploy state machine writes when it reaches a limit.
     for part in &parts {
@@ -432,6 +447,34 @@ fn flip_cw(joint: usize) {
     let cw = unsafe { mem::read::<u8>(joint + JOINT_CW) };
     // SAFETY: the same live byte.
     unsafe { mem::write_u8(joint + JOINT_CW, cw ^ 1) };
+}
+
+/// True when the config asks for the walker leg limits to be cleared (`free_leg_limits`).
+fn free_leg_limits() -> bool {
+    crate::snapshot().is_some_and(|config| config.free_leg_limits)
+}
+
+/// Clears a revolute's angular limit in the game joint and in the live b2 joint.
+///
+/// `Joint.angleEnable` (+0xf4) is what `Joint_CreateB2Joint` copies into the b2 def, and the live
+/// `b2RevoluteJoint.m_enableLimit` (+0xac) is what the solver tests. The min/max values are left as
+/// the design wrote them, because the vanilla gear snap chose its deployed pose from them.
+fn free_angle_limit(joint: usize) {
+    if !mem::readable(joint + JOINT_ANGLE_ENABLE, 8) {
+        return;
+    }
+
+    // SAFETY: the byte was just proved readable and belongs to the live joint.
+    unsafe { mem::write_u8(joint + JOINT_ANGLE_ENABLE, 0) };
+
+    // SAFETY: the b2 pointer sits in the same readable range.
+    let b2 = unsafe { mem::read::<usize>(joint + JOINT_B2) };
+    if b2 == 0 || !mem::readable(b2 + B2_ENABLE_LIMIT, 1) {
+        return;
+    }
+
+    // SAFETY: the live b2 revolute was just proved readable.
+    unsafe { mem::write_u8(b2 + B2_ENABLE_LIMIT, 0) };
 }
 
 /// Writes the strut stiffness the deployed pose uses, so the leg holds the hull the way a leg that
@@ -854,6 +897,15 @@ mod tests {
         assert_eq!(JOINT_TYPE_REVOLUTE, 1);
         assert_eq!(JOINT_TYPE_STRUT, 0);
         assert_eq!(BODY_LOGIC + 8, BODY_LOGIC_STATE);
+    }
+
+    #[test]
+    fn the_limit_fields_are_the_decompiled_ones() {
+        // `Joint_CreateB2Joint` copies `Joint.angleEnable` (+0xf4) into the revolute def's
+        // `enableLimit`, and `b2RevoluteJoint_Ctor` stores it at b2+0xac, where
+        // `InitVelocityConstraints` tests it; min/max sit at +0xfc/+0x100.
+        assert_eq!(JOINT_ANGLE_ENABLE, 0xf4);
+        assert_eq!(B2_ENABLE_LIMIT, 0xac);
     }
 
     #[test]

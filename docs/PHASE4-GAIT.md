@@ -545,6 +545,22 @@ so a joint whose motor order is inverted shows up as a negative measured stroke.
   Before every write it re-checks that the joint is still one of the creature's assemblies; a joint
   that a re-spawn replaced is never touched again (the 12-06 crash).
 
+### Leg limits are cleared at spawn (2026-12-06)
+
+The design's revolute limits are the deploy/retract ends (the knee's is about -90 degrees), and a
+gait needs the joint to swing past them. `Joint.angleEnable` (`+0xf4`) is what `Joint_CreateB2Joint`
+copies into the revolute def; the live solver tests `b2RevoluteJoint.m_enableLimit` (`+0xac`).
+`battle::deploy_legs` (the battle spawn hook) writes 0 to both for every leg part's revolute when
+`free_leg_limits` is on (default `true`). The min/max values (`+0xfc`/`+0x100`) are left as the
+design wrote them, because the vanilla gear snap picked its deployed pose from them.
+
+### Sweep result (2026-12-06)
+
+First run: hip phase = the thigh lifts 45 degrees and the calf does not move; knee phase = the calf
+folds 45 degrees and the thigh does not move. That is the expected one-joint-at-a-time behaviour and
+it means no joint was blocked or inverted at 45 degrees. The limits were then freed for the gait's
+larger swing.
+
 ## Damage and failure
 
 Legs are ordinary damageable parts.

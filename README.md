@@ -61,6 +61,7 @@ the range arcs and the AI all keep reading vanilla numbers.
   "battle_engines": [],
   "spawn_clearance": 10.0,
   "deploy_gear_on_spawn": true,
+  "free_leg_limits": true,
   "mixed_fleet_warning": "MIXED ALTITUDE FLEET IMMOBILE - PLEASE SPLIT FLEET",
   "mass_per_leg_force": 1250.0,
   "capacity_exponent": 0.5,
@@ -109,6 +110,9 @@ the range arcs and the AI all keep reading vanilla numbers.
   a battle, in world units (`10.0` is ten metres).
 * `deploy_gear_on_spawn` puts the legs down at that spawn instead of folding them.
   `false` keeps vanilla's airborne spawn, where the ship falls with its gear up.
+* `free_leg_limits` removes the angular limit from every walker leg's hip and knee at that spawn,
+  so a gait can swing a joint past the design's deploy/retract ends.
+  The limit values stay in the design; the vanilla gear snap still uses them to find the deployed pose.
 * `mixed_fleet_warning` is the sentence drawn over a fleet that mixes walkers and flyers.
   It is visual only, single line, ASCII; an empty string turns the warning off.
 * `mass_per_leg_force` sets how much weight a leg force point carries.

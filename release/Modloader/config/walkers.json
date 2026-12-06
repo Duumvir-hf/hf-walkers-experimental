@@ -13,6 +13,7 @@
   "battle_engines": [],
   "spawn_clearance": 10.0,
   "deploy_gear_on_spawn": true,
+  "free_leg_limits": true,
   "mixed_fleet_warning": "MIXED ALTITUDE FLEET IMMOBILE - PLEASE SPLIT FLEET",
   "mass_per_leg_force": 1250.0,
   "capacity_exponent": 0.5,
