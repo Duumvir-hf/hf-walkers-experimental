@@ -452,6 +452,9 @@ struct Report {
     a2: f32,
     joint1: f32,
     joint2: f32,
+    /// The pose the servo is being commanded to (world angles, after the cone).
+    aim_a1: f32,
+    aim_a2: f32,
     /// The foot point's b2 linear velocity.
     velocity: Vec2,
 }
@@ -601,6 +604,8 @@ fn drive(
     report.thigh_clamped = limbed.thigh_clamped;
     report.calf_raw = limbed.calf_raw;
     report.calf_clamped = limbed.calf_clamped;
+    report.aim_a1 = limbed.a1;
+    report.aim_a2 = limbed.a2;
     let (a1, a2) = (limbed.a1, limbed.a2);
 
     // A PD servo: the angle error moves the joint, the joint's own speed brakes it. Without the
@@ -962,14 +967,16 @@ fn log_frame(walk: &Walk, report: &[Report], held: Option<f32>) {
         let clearance = gait::ground_under(leg.foot.x) - leg.foot.y;
         line.push_str(&format!(
             " | {index} {what} {corner} hip ({:.1}, {:.1}) a1 {:.1} a2 {:.1} j1 {:.1} j2 {:.1} \
-             foot ({:.1}, {:.1}) v ({:.1}, {:.1}) -> ({:.1}, {:.1}) err {:.2} clr {:.1}; \
-             thigh {:+.0}->{:+.0} calf {:+.0}->{:+.0} hull {:+.0} reach {:.2}",
+             aim {:.1}/{:.1} foot ({:.1}, {:.1}) v ({:.1}, {:.1}) -> ({:.1}, {:.1}) err {:.2} \
+             clr {:.1}; thigh {:+.0}->{:+.0} calf {:+.0}->{:+.0} hull {:+.0} reach {:.2}",
             leg.hip.x,
             leg.hip.y,
             leg.a1.to_degrees(),
             leg.a2.to_degrees(),
             leg.joint1.to_degrees(),
             leg.joint2.to_degrees(),
+            leg.aim_a1.to_degrees(),
+            leg.aim_a2.to_degrees(),
             leg.foot.x,
             leg.foot.y,
             leg.velocity.x,
