@@ -673,6 +673,47 @@ has dropped/leveled? If the hull instead collapses onto its belly, the motors ar
 it with soft struts and the strut stiffness has to be an intermediate value (or the stance must be
 held by the pin alone).
 
+### The cone was the ground-reaching request's limit (2026-12-06, 16:51 log)
+
+`Highfleetcracked_2026-12-06_16-51-33.log` (the soft-strut build, `walkersmall2`):
+
+* The rear pair's plant is on the terrain (`0.3 above the ground`, hip 20.6, reach 22.6, i.e. it can
+  reach), but reaching it needs **`thigh -68` and `calf +116`**, and the 45/45 cone clipped both. The
+  feet stayed 6–15 units up. The log has **78 clipped calf lines** (`+122 -> +45`, `-117 -> -45`, …).
+* With no foot on the ground, the hull does not walk: it **slides on the slope** of its own accord.
+  Battles in the same log drift +53, -44, +21 units with the same `dir -1`, which is the slope, not
+  the gait; `hull` also pitches ±10–26 degrees and the tip guard fires, then the trot re-arms.
+* With soft struts the hull is no longer winched up; it now stays put or **tips** instead, and one
+  re-arm happened with the hull 40–67 above the ground (`on_ground` accepts 100), i.e. in mid-air.
+
+The deployed pose is **folded** (foot 6.9 below the hip at rest) and the ground point needs a large
+unfold, so the cone's unfold side (45 degrees) was far too small for this rig. Config change, no
+rebuild: `thigh_cone_degrees 105`, `calf_out_degrees 130` in the installed `walkers.json`. The knee
+still cannot pass the IK's straight limit (the target distance is clamped to `l1 + l2`), so this only
+removes the artificial stop.
+
+Next: does `clr` reach ~0 with the pin engaging and `reach <= 1.0`? If the legs now reach but the hull
+is thrown, the next lever is `servo_gain`/`servo_speed`/`torque_scale` and the stance pull, not the
+cone.
+
+### The single-leg diagnosis (`gait.active_leg`, 2026-12-06)
+
+`gait.active_leg` (default `-1`) drives **one** leg, by its index in the designation table's order
+(the `trot leg N (...)` setup lines), and leaves every other leg exactly as the gear deployed it:
+motors off, deployed struts, no pin, no length servo. The idle legs therefore hold the hull the way
+vanilla does, while the one active leg runs the full gait (plant, cone, IK, pin, swing on A/D).
+
+The index is the row number the setup line prints; e.g. `active_leg: 0` drives the first row (on
+`walkersmall2` that is the back-right leg). A leg index past the end simply idles every leg.
+
+This separates the two remaining failure classes:
+
+* if the single leg still cannot put its foot down (`passive`, `clr` stays high, `reach > 1`), the
+  problem is that leg's geometry/cone, not the four-leg interaction;
+* if the single leg plants and the hull does not get thrown, then the multi-leg gait's coupling
+  (several pins + pulls at once) is what is destabilizing it, and the fix is in the stance logic or
+  the gains, not the leg model.
+
 ## Damage and failure
 
 Legs are ordinary damageable parts.
