@@ -12,8 +12,8 @@
 use std::sync::Mutex;
 
 use crate::config::{Config, LiftProbe};
+use crate::designation;
 use crate::gait;
-use crate::mem;
 
 /// How far one stroke turns the joint.
 const STROKE_DEGREES: f32 = 45.0;
@@ -30,11 +30,15 @@ enum Phase {
     Done,
 }
 
-/// One joint to turn: the revolute, the part it drives and its name for the log.
+/// One joint to turn: the revolute, the part it drives, its segment, and the designation role the
+/// part carries in the editor (`UNDESIGNATED` when it has none).
 struct Step {
     joint: usize,
     part: usize,
     kind: &'static str,
+    role: &'static str,
+    /// The designation table step, so the sweep walks the eight roles in their own order.
+    order: usize,
 }
 
 struct Sweep {
@@ -103,26 +107,41 @@ fn release(stop_motor: bool) {
     *run = None;
 }
 
-/// Builds the joint list: every assembly's hip, then its knee.
+/// Builds the joint list: every assembly's hip and knee, ordered by the editor designation.
+///
+/// The step label is the role (`THIGH_FRONT_RIGHT`, `CALF_BACK_LEFT`, ...), because every leg part
+/// of one design usually shares the same `m_oid` and the oid alone cannot tell the eight apart.
 fn arm(creature: usize, settings: &LiftProbe) -> Option<Sweep> {
     let mut steps = Vec::new();
     for assembly in gait::assemblies(creature) {
-        steps.push(Step {
-            joint: assembly.hip,
-            part: assembly.thigh,
-            kind: "hip",
-        });
-        steps.push(Step {
-            joint: assembly.knee,
-            part: assembly.calf,
-            kind: "knee",
-        });
+        for (joint, part, kind) in [
+            (assembly.hip, assembly.thigh, "hip"),
+            (assembly.knee, assembly.calf, "knee"),
+        ] {
+            let (role, order) = match designation::of(part) {
+                Some((segment, corner)) => {
+                    let step = designation::step_of(segment, corner);
+                    (designation::designation_name(step), step as usize)
+                }
+                None => ("UNDESIGNATED", usize::MAX),
+            };
+            steps.push(Step {
+                joint,
+                part,
+                kind,
+                role,
+                order,
+            });
+        }
     }
 
     if steps.is_empty() {
         complaint("the sweep probe found no leg joint to turn");
         return None;
     }
+
+    // Walk the eight designations in their own order; undesignated joints keep their assembly order.
+    steps.sort_by_key(|step| step.order);
 
     log::info!(
         "hf_walkers: sweep probe on {creature:#x}: {} joint(s), {STROKE_DEGREES:.0} deg each, \
@@ -150,11 +169,11 @@ fn advance(sweep: &mut Sweep, settings: &LiftProbe, dt: f32) {
 
     let total = sweep.steps.len();
     let step = &sweep.steps[sweep.index];
-    let oid = mem::oid(step.part).unwrap_or("?");
+    let role = step.role;
     let angle = gait::joint_angle(step.joint);
     if !angle.is_finite() {
         log::warn!(
-            "hf_walkers: sweep {}/{} {oid} {}: the joint angle is unreadable, skipping",
+            "hf_walkers: sweep {}/{} {role} {}: the joint angle is unreadable, skipping",
             sweep.index + 1,
             total,
             step.kind
@@ -176,7 +195,7 @@ fn advance(sweep: &mut Sweep, settings: &LiftProbe, dt: f32) {
                 sweep.phase = Phase::Up;
                 sweep.phase_elapsed = 0.0;
                 log::info!(
-                    "hf_walkers: sweep {}/{} {oid} {}: start {:.1} deg, turning +{STROKE_DEGREES:.0} \
+                    "hf_walkers: sweep {}/{} {role} {}: start {:.1} deg, turning +{STROKE_DEGREES:.0} \
                      deg",
                     sweep.index + 1,
                     total,
@@ -193,7 +212,7 @@ fn advance(sweep: &mut Sweep, settings: &LiftProbe, dt: f32) {
                 gait::set_motor(step.joint, 0.0, 0.0);
                 let inverted = delta < 0.0 && delta.abs() > ARRIVE_RADIANS;
                 log::info!(
-                    "hf_walkers: sweep {}/{} {oid} {}: + commanded, moved {:+.1} deg{}",
+                    "hf_walkers: sweep {}/{} {role} {}: + commanded, moved {:+.1} deg{}",
                     sweep.index + 1,
                     total,
                     step.kind,
@@ -201,7 +220,7 @@ fn advance(sweep: &mut Sweep, settings: &LiftProbe, dt: f32) {
                     if inverted { " (INVERTED)" } else { "" }
                 );
                 if inverted {
-                    sweep.inverted.push(format!("{oid} {}", step.kind));
+                    sweep.inverted.push(format!("{role} {}", step.kind));
                 }
                 sweep.phase = Phase::Down;
                 sweep.phase_elapsed = 0.0;

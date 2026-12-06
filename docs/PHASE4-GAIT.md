@@ -533,9 +533,12 @@ so a joint whose motor order is inverted shows up as a negative measured stroke.
 * Uses the lift probe's config: `enabled` (the gait must be disabled; the gait wins when both are
   on), `seconds` (nominal time of one 45-degree stroke, so the whole run is about
   `8 joints x 2 x seconds`), `torque_scale`.
-* Lines: `sweep <i>/<n> <oid> <hip|knee>: start <angle> deg, turning +45 deg`, then
+* Lines: `sweep <i>/<n> <role> <hip|knee>: start <angle> deg, turning +45 deg`, then
   `+ commanded, moved <delta> deg (INVERTED)` when the joint went the other way; a final line lists
   every joint that turned against a positive command. A joint at a limit reports `moved +0.0`.
+  `<role>` is the editor designation (`THIGH_FRONT_RIGHT`, `CALF_BACK_LEFT`, ...), because every leg
+  part of one design usually shares the same `m_oid`; the steps are sorted into the designation
+  table's own order, so the eight roles are walked one by one.
 * It never touches the hull: the motors and the joint angles only.
 * It **waits for the battle ground** (`walk::on_ground`, the same gate as the trot) when
   `lift_probe.wait_for_ground` is true (the default), and drops the run the moment the walker changes

@@ -361,9 +361,6 @@ const ROLES: [(Segment, Corner); 8] = [
 ];
 
 /// The stored step for a segment and corner (`1..=8`), the write side of the table.
-///
-/// The editor cycles by step, so only the tests map a role back to its step.
-#[cfg(test)]
 pub(crate) fn step_of(segment: Segment, corner: Corner) -> i32 {
     ROLES
         .iter()
