@@ -1115,6 +1115,28 @@ pub(crate) fn hold_body(part: usize) -> bool {
     true
 }
 
+/// The part's b2 linear velocity `(vx, vy)`, or `None` when it has no body yet.
+pub(crate) fn body_velocity(part: usize) -> Option<Vec2> {
+    if !mem::readable(part + BODY_B2, 8) {
+        return None;
+    }
+
+    // SAFETY: the field was just proved readable.
+    let b2 = unsafe { mem::read::<usize>(part + BODY_B2) };
+    if b2 == 0 || !mem::readable(b2 + B2_LINEAR_VELOCITY, 8) {
+        return None;
+    }
+
+    // SAFETY: the velocity fields were just proved readable.
+    let velocity = unsafe {
+        Vec2 {
+            x: mem::read_f32(b2 + B2_LINEAR_VELOCITY),
+            y: mem::read_f32(b2 + B2_LINEAR_VELOCITY + 4),
+        }
+    };
+    velocity.x.is_finite().then_some(velocity)
+}
+
 /// The foot point: the part's world centre plus half its oriented height (y grows downwards, so
 /// this is its lowest point).
 pub(crate) fn foot_point(part: usize) -> Option<Vec2> {

@@ -445,6 +445,15 @@ struct Report {
     calf_clamped: f32,
     /// `distance(hip, target)` as a fraction of the leg's `l1 + l2`.
     reach: f32,
+    /// The live pose of the controlled leg: the hip pin, the two body angles and the two revolute
+    /// angles (radians).
+    hip: Vec2,
+    a1: f32,
+    a2: f32,
+    joint1: f32,
+    joint2: f32,
+    /// The foot point's b2 linear velocity.
+    velocity: Vec2,
 }
 
 /// Moves one leg: pick the target for its phase, solve the IK, drive both joints.
@@ -551,6 +560,11 @@ fn drive(
     let Some(pose) = gait::ik_pose(leg.assembly, leg.ik) else {
         return report;
     };
+    report.hip = pose.hip;
+    report.a1 = pose.a1;
+    report.a2 = pose.a2;
+    report.joint1 = gait::joint_angle(leg.assembly.hip);
+    report.joint2 = gait::joint_angle(leg.assembly.knee);
     let reach = leg.ik.l1 + leg.ik.l2;
     report.reach = if reach > 0.0 {
         gait::distance(pose.hip, target) / reach
@@ -618,6 +632,7 @@ fn drive(
     }
 
     report.foot = gait::foot_point(leg.assembly.calf).unwrap_or_default();
+    report.velocity = gait::body_velocity(leg.assembly.calf).unwrap_or_default();
     report.error = gait::distance(report.foot, target);
 
     // A planted foot must not creep with the hull. The velocity freeze damps it; the position pin
@@ -911,6 +926,14 @@ fn log_frame(walk: &Walk, report: &[Report], held: Option<f32>) {
     let (hull_x, hull_y) = hull.map_or((f32::NAN, f32::NAN), |point| (point.x, point.y));
     let ground = crate::gait::ground_under(hull_x);
     let moved = hull_x - walk.hull_start.x;
+    // SAFETY: the caller proved the creature readable; `root_part` returns its frame.
+    let frame = unsafe { crate::battle::root_part(walk.creature) };
+    let velocity = if frame == 0 {
+        Vec2::default()
+    } else {
+        gait::body_velocity(frame).unwrap_or_default()
+    };
+    let hull_angle = hull_angle(walk.creature).unwrap_or(f32::NAN).to_degrees();
     let state = if held.is_some() {
         "walking"
     } else if walk.stopping {
@@ -938,10 +961,19 @@ fn log_frame(walk: &Walk, report: &[Report], held: Option<f32>) {
         let corner = leg.corner.map_or("-", |corner| corner.label());
         let clearance = gait::ground_under(leg.foot.x) - leg.foot.y;
         line.push_str(&format!(
-            " | {index} {what} {corner} foot ({:.1}, {:.1}) -> ({:.1}, {:.1}) err {:.2} clr {:.1}; \
+            " | {index} {what} {corner} hip ({:.1}, {:.1}) a1 {:.1} a2 {:.1} j1 {:.1} j2 {:.1} \
+             foot ({:.1}, {:.1}) v ({:.1}, {:.1}) -> ({:.1}, {:.1}) err {:.2} clr {:.1}; \
              thigh {:+.0}->{:+.0} calf {:+.0}->{:+.0} hull {:+.0} reach {:.2}",
+            leg.hip.x,
+            leg.hip.y,
+            leg.a1.to_degrees(),
+            leg.a2.to_degrees(),
+            leg.joint1.to_degrees(),
+            leg.joint2.to_degrees(),
             leg.foot.x,
             leg.foot.y,
+            leg.velocity.x,
+            leg.velocity.y,
             leg.target.x,
             leg.target.y,
             leg.error,
@@ -955,7 +987,9 @@ fn log_frame(walk: &Walk, report: &[Report], held: Option<f32>) {
         ));
     }
     line.push_str(&format!(
-        " | hull ({hull_x:.1}, {hull_y:.1}) ground {ground:.1} moved {moved:.1}"
+        " | hull ({hull_x:.1}, {hull_y:.1}) v ({:.1}, {:.1}) angle {hull_angle:.1} ground \
+         {ground:.1} moved {moved:.1}",
+        velocity.x, velocity.y
     ));
 
     log::info!("{line}");
