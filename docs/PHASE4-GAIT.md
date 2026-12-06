@@ -740,6 +740,33 @@ near -90/+90 with `j1` following; if `aim` is down but `a1` is not, the motor is
 leg; if both are down while the target is below the hip, the leg is simply obeying a bad plant.
 The hull `v`/`angle` columns say whether the leg's motion moved the ship or only itself.
 
+### "The thigh goes 90 degrees down" is the leg unfolding (2026-12-06, 17:14 log)
+
+`Highfleetcracked_2026-12-06_17-14-39.log`, single-leg build. The deployed leg is an **L**: at rest
+the thigh link is horizontal and the calf hangs vertical (`a1 90, a2 0`, `theta0 ~ +90`). To put the
+foot on the ground the thigh must rotate ~87 degrees, so the thigh sprite goes from horizontal to
+vertical — the observed "90 down". It is the IK's way to stand the leg up, not a chosen pose. The
+user's wanted pose (thigh 45 down, calf 45 out) is **shorter**: its vertical reach is about
+`l1*cos45 + l2` ~ 20.6 against a straight leg's 24.1, and the plant in that battle was **25.2 below
+the hip** (`reach 1.05 -> 1.33`), so the diagonal could not have touched either.
+
+What actually went wrong in that stance: the plant was out of reach (the hull had risen ~2 units
+after the plant was taken), the servo kept driving toward it, the leg straightened and the **hull
+rose 4 units and pitched 16 degrees**. Same class as the 16:44 strut lift.
+
+Fix: a stance is now **passive when its plant is farther than `l1 + l2` from the current hip** as
+well as when it is off the terrain; the frame line says `passive (plant out of reach)`. A
+near-straight leg has no business pushing an unreachable point.
+
+Diagnostic config for the next run: `spawn_clearance 5` (lowers the body 5, so the ground plant is
+inside the reach) and `trailing_step -0.5` (a trailing leg plants half a stride **behind** its hip,
+making the stance diagonal like the one the user described, instead of straight under the hip).
+
+Model weakness noticed at the same time: `l2` is measured from the knee pin to the calf's **lowest
+point**, so an L-deployed calf gives `l2 5.9` while a vertical one gives `12.3` for the same part.
+The IK model therefore changes with the deployed pose. A later fix is to put the foot at the calf's
+distal tip (fixed in the calf frame) instead of its lowest point.
+
 ## Damage and failure
 
 Legs are ordinary damageable parts.
