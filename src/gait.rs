@@ -1131,7 +1131,7 @@ fn joint_shift(joint: usize, offset: usize) -> Option<Vec2> {
 }
 
 /// A `Body`'s local→world point transform (vtable slot 3), the one the leg snap uses.
-fn local_to_world(part: usize, point: Vec2) -> Option<Vec2> {
+pub(crate) fn local_to_world(part: usize, point: Vec2) -> Option<Vec2> {
     if !mem::readable(part, 8) {
         return None;
     }

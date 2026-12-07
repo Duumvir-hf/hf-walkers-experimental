@@ -71,6 +71,10 @@ const BODY_LAYER: usize = 0x1f0;
 const BODY_STAGE: usize = 0x8d8;
 const BODY_B2: usize = 0x178;
 const BODY_MESH_SIZE: usize = 0x218;
+/// `Body+0x1b8`: the mesh object; `+0x48` is the vertex array (x, y floats), `+0x50` the count.
+const BODY_MESH: usize = 0x1b8;
+const MESH_VERTICES: usize = 0x48;
+const MESH_COUNT: usize = 0x50;
 /// `b2Body`: `xf.p` and `sweep.a`.
 const B2_POSITION: usize = 0xc;
 const B2_ANGLE: usize = 0x38;
@@ -196,8 +200,14 @@ fn terrain(foot: Vec2) {
             return;
         }
 
-        // The fixture is a rectangle `+-W/2, +-H/2` centred on the body origin; the thin axis is
-        // local y, so the local -y edge is the walkable top face.
+        // The drawn ground is the part's own mesh polygon, the same vertex list the editor's
+        // selection outline uses. Prefer it over the rectangular collision fixture.
+        if draw_mesh(body) {
+            return;
+        }
+
+        // No mesh: fall back to the collision rectangle `+-W/2, +-H/2` centred on the body origin;
+        // the thin axis is local y, so the local -y edge is the walkable top face.
         let (sin, cos) = angle.sin_cos();
         let corner = |lx: f32, ly: f32| Vec2 {
             x: centre.x + lx * cos - ly * sin,
@@ -217,6 +227,60 @@ fn terrain(foot: Vec2) {
             line(a, b, TERRAIN_BODY_COLOUR);
         }
     });
+}
+
+/// Draws the part's own mesh polygon (the editor's selection outline), closed.
+///
+/// The vertices are part-local (`mesh+0x48`, count `mesh+0x50`), so each is transformed through the
+/// body's own master chain. Returns `false` when the mesh cannot be read, so the caller can fall
+/// back to the collision rectangle.
+fn draw_mesh(body: usize) -> bool {
+    if !crate::mem::readable(body + BODY_MESH, 8) {
+        return false;
+    }
+
+    // SAFETY: the mesh pointer was just proved readable.
+    let mesh = unsafe { crate::mem::read::<usize>(body + BODY_MESH) };
+    if mesh == 0 || !crate::mem::readable(mesh + MESH_VERTICES, 0x10) {
+        return false;
+    }
+
+    // SAFETY: the mesh header was just proved readable.
+    let (data, count) = unsafe {
+        (
+            crate::mem::read::<usize>(mesh + MESH_VERTICES),
+            crate::mem::read::<i32>(mesh + MESH_COUNT),
+        )
+    };
+    if data == 0 || !(2..=256).contains(&count) || !crate::mem::readable(data, count as usize * 8) {
+        return false;
+    }
+
+    let mut first = None;
+    let mut previous = None;
+    for index in 0..count as usize {
+        // SAFETY: the whole vertex array was proved readable above.
+        let local = unsafe {
+            Vec2 {
+                x: crate::mem::read_f32(data + index * 8),
+                y: crate::mem::read_f32(data + index * 8 + 4),
+            }
+        };
+        let Some(world) = crate::gait::local_to_world(body, local) else {
+            return false;
+        };
+        if let Some(last) = previous {
+            line(last, world, TERRAIN_TOP_COLOUR);
+        } else {
+            first = Some(world);
+        }
+        previous = Some(world);
+    }
+    if let (Some(last), Some(first)) = (previous, first) {
+        line(last, first, TERRAIN_TOP_COLOUR);
+    }
+
+    true
 }
 
 /// A small cross at the terrain point under the foot.
