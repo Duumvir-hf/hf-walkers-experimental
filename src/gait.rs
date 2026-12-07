@@ -1450,7 +1450,12 @@ pub(crate) fn joint_angle(joint: usize) -> f32 {
     unsafe { angle(b2) }
 }
 
-/// The heightmap sample under `x`, or `NaN` when the terrain cannot be read.
+/// The heightmap sample under `x`, corrected onto the walkable terrain surface, or `NaN` when the
+/// terrain cannot be read.
+///
+/// `Landscape_GroundHeightAt` returns the generator's polyline; the collision bricks are centred on
+/// it, so their top face is `H/2 - 6.43` (13.7..18.7) game units above it. `ground_height_offset`
+/// moves the sample onto that surface, which is where a foot can actually rest.
 pub(crate) fn ground_under(x: f32) -> f32 {
     if !x.is_finite() {
         return f32::NAN;
@@ -1465,7 +1470,8 @@ pub(crate) fn ground_under(x: f32) -> f32 {
     // SAFETY: the caller passes live stack values.
     unsafe { sample(&mut out, &at, &mut segment) };
 
-    out.y
+    let offset = crate::snapshot().map_or(0.0, |config| config.ground_height_offset);
+    out.y - offset
 }
 
 /// `Frame_GetOrientedSize`.

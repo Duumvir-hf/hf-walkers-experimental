@@ -15,6 +15,7 @@
 //!   "fuel_burn": true,
 //!   "battle_engines": ["MDL_ENGINE_ARMORED_CORE"],
 //!   "spawn_clearance": 10.0,
+//!   "ground_height_offset": 16.0,
 //!   "deploy_gear_on_spawn": true,
 //!   "free_leg_limits": true,
 //!   "mixed_fleet_warning": "MIXED ALTITUDE FLEET IMMOBILE - PLEASE SPLIT FLEET",
@@ -255,6 +256,13 @@ pub(crate) struct Config {
     pub(crate) battle_engines: Vec<String>,
     /// How far above the terrain a walker's lowest point is placed when it spawns in a battle.
     pub(crate) spawn_clearance: f32,
+    /// How far the sampled landscape polyline sits **below** the walkable ground surface.
+    ///
+    /// `Landscape_GroundHeightAt` returns the generator's polyline, but the collision bricks are
+    /// centred on it: a flat brick's top face is `H/2 - 6.43` = 13.7..18.7 units above the chord
+    /// (`battle-terrain.md` section 8). Without this offset every sampled ground point, the spawn
+    /// placement and the foot clamp are that far inside the terrain.
+    pub(crate) ground_height_offset: f32,
     /// Whether a walker's battle spawn puts it on the ground with its legs deployed.
     ///
     /// `false` keeps vanilla's airborne spawn, where the ship falls with its gear folded.
@@ -304,6 +312,7 @@ impl Default for Config {
             fuel_burn: true,
             battle_engines: Vec::new(),
             spawn_clearance: 10.0,
+            ground_height_offset: 16.0,
             deploy_gear_on_spawn: true,
             free_leg_limits: true,
             mixed_fleet_warning: "MIXED ALTITUDE FLEET IMMOBILE - PLEASE SPLIT FLEET".to_owned(),
@@ -567,6 +576,12 @@ impl Config {
             errors.push(format!(
                 "spawn_clearance: {} is not usable",
                 self.spawn_clearance
+            ));
+        }
+        if !self.ground_height_offset.is_finite() {
+            errors.push(format!(
+                "ground_height_offset: {} is not usable",
+                self.ground_height_offset
             ));
         }
         if !self.mass_per_leg_force.is_finite() || self.mass_per_leg_force <= 0.0 {

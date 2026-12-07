@@ -539,9 +539,12 @@ fn place_on_ground(creature: usize, clearance: f32) -> Option<Placement> {
     if !surface.y.is_finite() {
         return None;
     }
+    // The sampled polyline sits `ground_height_offset` below the walkable brick surface.
+    let offset = crate::snapshot().map_or(0.0, |config| config.ground_height_offset);
+    let surface_y = surface.y - offset;
 
     let lowest = lowest_point(creature)?;
-    let delta = (surface.y - clearance) - lowest;
+    let delta = (surface_y - clearance) - lowest;
     if !delta.is_finite() {
         return None;
     }
@@ -549,7 +552,7 @@ fn place_on_ground(creature: usize, clearance: f32) -> Option<Placement> {
     let bodies = shift_creature(creature, delta);
 
     Some(Placement {
-        surface: surface.y,
+        surface: surface_y,
         lowest,
         delta,
         bodies,

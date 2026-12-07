@@ -5,7 +5,8 @@
 //! * **white** — the IK target (the wish position the foot is being driven to);
 //! * **amber** — the plant the stance holds the foot on (the world point the pull works against);
 //! * **green** — where the foot point actually is;
-//! * **cyan cross** — the terrain point under the foot (the contact the clamp uses).
+//! * **cyan cross** — the terrain point under the foot (the contact the clamp uses);
+//! * **blue line** — the presumed ground at that height, with a drop from the foot to it.
 //!
 //! # The hook
 //!
@@ -49,11 +50,15 @@ const PLANT_COLOUR: u32 = 0x99FF_C000;
 const FOOT_COLOUR: u32 = 0xFF40_FF40;
 /// The terrain point under the foot, cyan.
 const GROUND_COLOUR: u32 = 0xFF00_E5FF;
+/// The presumed ground line and the drop to it, blue.
+const GROUND_LINE_COLOUR: u32 = 0xFF1E_90FF;
 
 /// Half the side of a marker square, in game units (the leg is about 24 units long).
 const HALF: f32 = 2.0;
 /// Half the arm of the ground cross, in game units.
 const CROSS: f32 = 3.0;
+/// Half the length of the presumed-ground line, in game units.
+const GROUND_LINE: f32 = 40.0;
 /// The line width the aim line uses.
 const WIDTH: f32 = 1.0;
 
@@ -90,6 +95,37 @@ fn draw() {
         square(marker.plant, PLANT_COLOUR);
         square(marker.foot, FOOT_COLOUR);
         cross(marker.ground, GROUND_COLOUR);
+        ground_line(marker.foot, marker.ground);
+    }
+}
+
+/// The presumed ground under the foot: a long horizontal blue line at the sampled/corrected height,
+/// plus a short drop from the foot down to it, so the gap is readable against the drawn terrain.
+fn ground_line(foot: Vec2, ground: Vec2) {
+    let y = ground.y;
+    if !y.is_finite() {
+        return;
+    }
+    line(
+        Vec2 {
+            x: foot.x - GROUND_LINE,
+            y,
+        },
+        Vec2 {
+            x: foot.x + GROUND_LINE,
+            y,
+        },
+        GROUND_LINE_COLOUR,
+    );
+    if foot.y.is_finite() && foot.y <= y {
+        line(
+            Vec2 {
+                x: foot.x,
+                y: foot.y,
+            },
+            Vec2 { x: foot.x, y },
+            GROUND_LINE_COLOUR,
+        );
     }
 }
 
