@@ -1233,11 +1233,48 @@ What the next check must answer:
    look permanently maxed out; raise it if the roll returns.
 3. The big rig (`walkersmall2biglegs`) is untested on these last two builds.
 
+### The knee was pushed past straight by a pinned foot (2026-12-08, 01:53 log)
+
+`Modloader\logs\Highfleetcracked_2026-12-08_01-53-03.log` (build `BDD1EFA2…`, `walkersmall2`): the ship
+settled (`trot walking: every foot is on its plant`), sat idle, **then a knee hyperextended and
+snapped**.
+
+* The log's last frames: legs 2/3 `passive`, `reach 1.13`, and the calf at **`-133` degrees from its
+  arming pose** while the movement cone clipped it at `-130` (`calf_out_degrees`). The deployed pose is
+  the **L** (the calf is 90 degrees from the thigh), so `-133` is **43 degrees past straight** — the
+  knee inverted. The IK clamp (0.97) only bounds the *aim*; the physical joint is moved by the **pin**
+  (and `foot_capture`) when the hull sags or rotates away from a planted foot, and with the design's
+  limits freed nothing stopped it.
+* Why the hold does it: while idling, the pitch hold commands a wish that stretches the leg to hold the
+  attitude, the foot stays pinned, and the leg has no length left — so the only free way to gain length
+  is to straighten through and past straight.
+
+Changes in this build (`ADCC45FE…`, 126 tests):
+
+* **The knee gets its own revolute range at arming** (`battle::limit_joint`): `KNEE_FOLD` 140 degrees
+  one way, `KNEE_UNFOLD` **70** the other (20 short of straight, which is the "nearly straight" look the
+  leading plant wants). Written into the game joint (`+0xfc/+0x100`, `angleEnable`) and the live b2
+  revolute (`m_lowerAngle/m_upperAngle`, `m_enableLimit`), sourced from the arming pose and `knee_in`.
+  The knee can no longer invert, whatever the pin asks for.
+* `calf_out_degrees` 130 -> **70** in the config, so the movement cone stops at the same place as the
+  joint instead of asking for 40 degrees past straight.
+
+What the next check must answer:
+
+1. Does the knee stay whole while idling now? The `calf` column should clip at 70 on the unfold side.
+2. If a leading leg now cannot reach its plant because 70 is too little, the `landed N short` line and
+   the `reach` column will say so; `KNEE_UNFOLD` is the number to raise (to at most 85).
+3. The big rig is still untested on these builds.
+
 ## Damage and failure
 
 
 
 
+
+
+
+## Damage and failure
 
 Legs are ordinary damageable parts.
 A destroyed thigh/calf breaks its chain; the controller drops that chain and keeps the rest walking,
