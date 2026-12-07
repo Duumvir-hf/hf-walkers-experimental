@@ -1014,6 +1014,45 @@ What the next check must answer:
 3. If the hull still rears: raise `pitch_gain`; if it oscillates or sinks: lower `height_gain`.
 4. Does the hull keep the slope's tilt on uneven ground (the holds must not flatten it)?
 
+### The 00:54 play check: the height hold's sign was inverted, and the ground is the bricks (2026-12-08)
+
+`Modloader\logs\Highfleetcracked_2026-12-08_00-54-43.log` (build `07EE6987…`, the small `FAST_A` rig,
+one battle, 124 lines). The user: **"now the ship crawls along the ground"**, and the legs should clamp
+to the terrain mesh rather than the magenta line.
+
+* **The height hold's sign was inverted.** `rise` printed **+15.9** while the hull was sinking:
+  `hull y 169.5 -> 185.4` (15.9 *down*, the hull ends 3.7 above the ground with its hips on it).
+  The gap form was `arming_gap - current_gap`, which is positive when the hull has **sunk**, while
+  `stance_correction` treats positive as "higher than it armed" and answers it with a wish above the
+  plants, i.e. another pull down: a runaway. It is now `current_gap - arming_gap`. (The pitch term was
+  fine: `pitch -0.6 .. +8.8` for the whole battle, so it did hold the attitude.)
+* **The ground was the generator's polyline, not the terrain.** `gait::ground_under` sampled
+  `Landscape_GroundHeightAt` and subtracted the `ground_height_offset` average, which is why the feet
+  were a few units off the visible bricks and the offset needed a new value per arena.
+
+Changes in this build (`A617B2CB…`, 125 tests):
+
+* **`terrain::surface_at(x)` answers with the ground bricks' own top faces.** The filter is the one the
+  overlay already used: layer mask `0x1f`, stage `0x2a`, oid `lnd_close*`/`lnd_brick`. The walkable
+  face is the collision rectangle's local `-y` edge (`+-W/2, +-H/2` about the body origin), so a
+  sloped brick gives a sloped surface instead of a level guess. The query returns the highest brick
+  top at `x`, or the nearest brick's within 20 units (brick seams), and is cached per frame: the body
+  walk and its oid strings are far too expensive to run per leg.
+* **`gait::ground_under` prefers it** and only falls back to `Landscape_GroundHeightAt` +
+  `ground_height_offset` where no brick is near (the map, the squad card, a gap). `battle::place_on_ground`
+  now uses the same query, so the battle spawn puts the ship on the real surface.
+* **The overlay's magenta polyline is gone.** The blue brick outlines *are* the surface the model uses
+  now, so the cyan cross must sit on them; a second line would only be a duplicate.
+* `ground_height_offset` stays as the fallback's correction and its doc says so.
+
+What the next check must answer:
+
+1. Does the hull stop crawling? `rise` near 0 and the hull's gap above the ground back at its arming
+   value (the setup line prints it as `hip N above the ground`).
+2. Does the cyan cross sit on the blue brick top (and on the visible ground)?
+3. Does the ship spawn just above the visible ground (the spawn now uses the brick top too)?
+4. Does the walk still move, or do the holds stall the stroke (`moved` per cycle)?
+
 ## Damage and failure
 
 Legs are ordinary damageable parts.
