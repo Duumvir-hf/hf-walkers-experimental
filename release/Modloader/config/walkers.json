@@ -48,7 +48,7 @@
     "stance_grip_gap": 2.0,
     "foot_capture": 3.5,
     "draw_targets": false,
-    "leading_step": 0.8,
+    "leading_step": 1.0,
     "trailing_step": 0.0,
     "stance_pull": 13.2,
     "stance_lift": 0.0,
