@@ -15,7 +15,8 @@
 //!   "fuel_burn": true,
 //!   "battle_engines": ["MDL_ENGINE_ARMORED_CORE"],
 //!   "spawn_clearance": 10.0,
-//!   "ground_height_offset": 16.0,
+//!   "flat_ground": true,
+//!   "ground_height_offset": 13.0,
 //!   "deploy_gear_on_spawn": true,
 //!   "free_leg_limits": true,
 //!   "mixed_fleet_warning": "MIXED ALTITUDE FLEET IMMOBILE - PLEASE SPLIT FLEET",
@@ -257,6 +258,13 @@ pub(crate) struct Config {
     pub(crate) battle_engines: Vec<String>,
     /// How far above the terrain a walker's lowest point is placed when it spawns in a battle.
     pub(crate) spawn_clearance: f32,
+    /// Zero the landscape generator's noise and hill amplitudes, so the battle ground is a level
+    /// strip (the `hf_wrap` flat-ground recipe).
+    ///
+    /// The battle scene writes both amplitudes from code, so no level file can flatten the ground;
+    /// the hook runs at `generateCityLandscape`'s entry. About +-20 of the generator's own wobble
+    /// remains, not a pixel-perfect edge.
+    pub(crate) flat_ground: bool,
     /// How far the sampled landscape polyline sits **below** the walkable ground surface.
     ///
     /// `Landscape_GroundHeightAt` returns the generator's polyline, but the collision bricks are
@@ -313,6 +321,7 @@ impl Default for Config {
             fuel_burn: true,
             battle_engines: Vec::new(),
             spawn_clearance: 10.0,
+            flat_ground: true,
             ground_height_offset: 13.0,
             deploy_gear_on_spawn: true,
             free_leg_limits: true,

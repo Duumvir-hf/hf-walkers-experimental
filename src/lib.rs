@@ -25,6 +25,7 @@ mod overlay;
 mod patches;
 mod sound;
 mod sweep;
+mod terrain;
 mod walk;
 mod warning;
 
@@ -249,6 +250,22 @@ unsafe fn install() -> Result<(), String> {
         }
     } else {
         log::info!("hf_walkers: lift probe disabled (lift_probe.enabled is false)");
+    }
+
+    // Flat ground for the gait: the scene writes the landscape amplitudes from code, so this has to
+    // happen at the generator's entry.
+    if snapshot().is_some_and(|config| config.flat_ground) {
+        // SAFETY: the site is `generateCityLandscape`'s entry, pinned to the Steam 1.163 build.
+        match unsafe {
+            session.detour_trampoline(terrain::SITE, terrain::STOLEN.len(), terrain::trampoline())
+        } {
+            Ok(_) => log::info!(
+                "hf_walkers: flat ground hooked at {:#x} (resumes at {:#x})",
+                terrain::SITE,
+                terrain::CONTINUATION
+            ),
+            Err(error) => log::warn!("hf_walkers: flat ground not installed: {error}"),
+        }
     }
 
     // The debug overlay: the wish position, the plant and the live foot in the battle world.
