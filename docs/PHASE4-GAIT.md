@@ -1086,9 +1086,51 @@ What the next check must answer:
    if it still rears, `pitch_gain` up (the plant fix should also help, since a longer forward reach
    makes the stroke more horizontal).
 
+### The 01:21 play check: a foreign brick tipped the first fight, and the lead is still short (2026-12-08)
+
+`Modloader\logs\Highfleetcracked_2026-12-08_01-21-23.log` (build `2219B6E5…`, small `FAST_A` rig).
+The user: the leading leg is still "too cowardly" and the trailing leg's distance could come down a
+little; and **the first fight of the session tilted clockwise "for very little reason"**, which he
+fears will happen on irregular terrain.
+
+* **The first fight's tilt is an arming artifact, not walking.** With **no key held** (`standing`), the
+  hull pitched `0 -> 34` degrees in 4 s and the run stood down on the tip guard. Legs 0/1 were `stance`
+  with their feet pinned (`clr 0.1`); legs 2/3 were **`passive` from the first frame** with their plants
+  `36.9 above the ground` while the ground under the hull was `193.5`. So the hull had no front
+  support and fell forward on its own.
+* The bad plant came from `first_plant`: `ground_under(foot.x)` returned a brick **212 units above the
+  terrain**, `clamp_reach` then put the plant at the reach limit *above* the hip, and the leg was
+  passive. That brick was picked because `surface_at` took the **highest** qualifying top at that `x`
+  (`lnd_brick`, layer `0x1f`, stage `0x2a` also names bodies that are not the floor the ship stands
+  on — a stale arena body is the likely one, since this was the session's first battle).
+* The good battle (3): the leading legs (the back pair, walking toward -x) land **10-11 units ahead of
+  their hip**, the trailing pair 13.6 behind, and `moved` ran **3.2-3.5 u/s against the 5** the config
+  asks for; `landed 3.3-3.6 short` on the leading pair, `6.3-6.6` on the trailing.
+
+Changes in this build (`D93ECD3A…`, 125 tests):
+
+* **`terrain::surface_at(x, prior)` picks the brick closest to the polyline sample**, not the highest,
+  and ignores any brick whose top is more than 60 units from it (`VERTICAL_REACH`). A stale or foreign
+  body can no longer become "the ground"; a real ledge still can. `gait::ground_under` now computes the
+  polyline sample first and passes it in as the prior.
+* **`first_plant` refuses a "ground" above the hip** (a deployed leg hangs below the hull, so such a
+  value is a bad sample) and plants under the foot instead, so one bad value cannot make a leg passive.
+* `leading_step` 0.8 -> **1.0**, `trailing_step` 0.5 -> **0.4**: the leading plant now sits at ~98 % of
+  the reach margin (the clamp binds first if it is raised further), the trailing one 8.5 units ahead of
+  its hip instead of 9.5.
+
+What the next check must answer:
+
+1. Does the first fight arm with all four legs on the ground (no `passive` in the setup lines, `plant N
+   above the ground` near 0)?
+2. Are the leading feet further ahead of their hips than before (the `foot` vs `hip` columns), and does
+   the trailing pair sit closer under the hip?
+3. `moved` per cycle: if it is still ~3.5 u/s, the servo is the limit, not the plant — then raise
+   `servo_speed` (2.0) or `torque_scale` (4.0), or reduce `stance_pull` so the stroke rate is easier to
+   follow.
+4. Does the pitch still ramp while walking (~12 degrees in 3.5 s at `pitch_gain 0.30`)?
+
 ## Damage and failure
-
-
 
 Legs are ordinary damageable parts.
 A destroyed thigh/calf breaks its chain; the controller drops that chain and keeps the rest walking,
