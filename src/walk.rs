@@ -67,6 +67,13 @@ struct Leg {
     last_a2: f32,
     /// Last frame's distance from the foot to its plant (gates the stance lift).
     gap: f32,
+    /// The stance stroke's progress, `0..1`, counted from the frame the foot reached its plant.
+    ///
+    /// It must not be the stance phase: a trot that arms in the middle of a stance would otherwise
+    /// apply most of the stroke in its first frame and drag the hull into the ground.
+    stroke: f32,
+    /// A missed plant was already reported for this run.
+    short_logged: bool,
 }
 
 /// The walker's current trot.
@@ -182,7 +189,7 @@ pub(crate) fn tick(config: &'static config::Config, dt: f32) {
             }
             return;
         }
-        *run = arm(creature);
+        *run = arm(creature, settings);
     }
 
     let Some(walk) = run.as_mut() else {
@@ -463,6 +470,37 @@ fn diagonal_offset(group: usize, leg: usize) -> f32 {
     }
 }
 
+/// Where a stance that has just begun must hold its foot.
+///
+/// The servo can lag the swing's fast half, so the foot often lands short of the planned point.
+/// Pinning the plan anyway reels the hull toward it at whatever speed the lag left (the 2026-12-07
+/// log: 10-14 u/s against a 5 u/s gait, with the hull tipping 12-30 degrees), so the stance takes the
+/// foot where it actually landed instead, on the planned plant's terrain height. A foot that is
+/// further off than a whole stride is a different step and the planned plant wins.
+fn landed_plant(leg: &mut Leg, settings: &config::Gait) -> Vec2 {
+    let Some(foot) = gait::foot_world(leg.assembly.calf, leg.ik.foot_shift) else {
+        return leg.to;
+    };
+    let shortfall = gait::distance(foot, leg.to);
+    if shortfall > settings.stride.abs().max(1.0) {
+        return leg.to;
+    }
+
+    if shortfall > settings.stance_grip_gap && !leg.short_logged {
+        leg.short_logged = true;
+        log::info!(
+            "hf_walkers: trot {} landed {shortfall:.1} short of its plant (the servo lags the swing); \
+             the stance holds the foot where it landed",
+            leg.corner.map_or("?", |corner| corner.label())
+        );
+    }
+
+    Vec2 {
+        x: foot.x,
+        y: leg.to.y,
+    }
+}
+
 /// A leg's position in the cycle: `clock` plus its offset, wrapped into `[0, 1)`.
 fn leg_phase(clock: f32, offset: f32) -> f32 {
     (clock + offset).rem_euclid(1.0)
@@ -541,8 +579,11 @@ fn drive(
     let stance = is_stance(phase, duty);
 
     if stance && !leg.stance {
-        // The swing just planted.
-        leg.plant = leg.to;
+        // The swing just planted. The servo can lag the swing's fast half, so the foot often lands
+        // short of the planned point; pinning that point anyway reels the hull toward it at whatever
+        // speed the lag left (the 2026-12-07 log: 10-14 u/s against a 5 u/s gait). Take the foot
+        // where it actually landed instead, as long as it is still the same step.
+        leg.plant = landed_plant(leg, settings);
     } else if !stance && leg.stance {
         // The stance just lifted: the next plant is ahead of where the hip is now.
         leg.from = leg.plant;
@@ -601,31 +642,47 @@ fn drive(
     let passive = passive_reason.is_some();
 
     let target = if stance {
-        // The stance holds the far plant and **shortens the leg** instead of sliding the wish under
-        // the hull: the foot target rises above the plant, so the calf folds inwards and the thigh
-        // lifts. With the foot pinned, the shortening pulls the hull toward the planted foot. The
-        // horizontal `stance_pull` is kept as an optional backward slide (`0` = pure fold).
-        // The lift only starts once the foot has reached the plant, otherwise it would chase the
-        // foot upwards before it ever touches.
+        // The stance holds the far plant and **slides its target backwards** over the stance. With
+        // the foot pinned, the leg cannot follow, so the hull is what moves: a leading foot (ahead of
+        // its hip) makes the leg shorten and pulls the hull forward, a trailing one (behind its hip)
+        // makes it extend and pushes it forward. A *vertical* lift instead moves the hull toward the
+        // planted foot, i.e. forward for a leading leg and backward for a trailing one, and drops it
+        // into the ground (2026-12-07: the wish rose 4.4 and the hull sank 12).
+        //
+        // The stroke is counted from the frame the foot reaches the plant, not from the stance phase:
+        // a trot that arms mid-stance would otherwise apply most of its stroke in one frame.
+        //
+        // Both distances scale with the leg, so the huge and the small rigs take comparable steps.
         if planted {
-            let progress = (phase / duty).clamp(0.0, 1.0);
             let engaged = leg.gap <= settings.stance_grip_gap;
-            let lift = if engaged {
-                settings.stance_lift * (leg.ik.l1 + leg.ik.l2) * progress
+            if engaged {
+                let seconds = (duty * settings.period).max(1e-3);
+                leg.stroke = (leg.stroke + dt / seconds).min(1.0);
             } else {
-                0.0
+                leg.stroke = 0.0;
+            }
+
+            let reach = leg.ik.l1 + leg.ik.l2;
+            let scale = if reach > 1.0 {
+                (reach / REFERENCE_REACH).clamp(0.5, 3.0)
+            } else {
+                1.0
             };
+            let pull = settings.stance_pull * scale * leg.stroke;
+            let lift = settings.stance_lift * reach * leg.stroke;
             Vec2 {
-                x: leg.plant.x - direction * settings.stance_pull * progress,
+                x: leg.plant.x - direction * pull,
                 y: leg.plant.y - lift,
             }
         } else {
+            leg.stroke = 0.0;
             leg.plant
         }
     } else {
         // Eased in time as well as in space, so the foot leaves and meets the ground with no
         // vertical speed; a linear swing slams the foot down at the plant and that impulse tips
         // the hull.
+        leg.stroke = 0.0;
         let eased = smooth(swing_progress(phase, duty));
         let mut point = gait::lerp(leg.from, leg.to, eased);
         point.y -= settings.lift * (PI * eased).sin();
@@ -809,7 +866,7 @@ fn front_direction(picked: &[(Assembly, f32, Option<Corner>)]) -> f32 {
 }
 
 /// Builds the two legs (nothing is measured yet).
-fn arm(creature: usize) -> Option<Walk> {
+fn arm(creature: usize, settings: &config::Gait) -> Option<Walk> {
     for assembly in gait::assemblies(creature) {
         let oid = mem::oid(assembly.thigh).unwrap_or("?");
         let hip = gait::hip_point(assembly);
@@ -827,6 +884,18 @@ fn arm(creature: usize) -> Option<Walk> {
     if picked.len() < 2 {
         complaint("the trot needs two legs at different x; this walker has fewer");
         return None;
+    }
+
+    // A leg the gait does not drive must keep the design's joint limits. The spawn cleared them for
+    // every leg so the driven one can swing past the deploy ends, but the deployed pose stands *on*
+    // those limits: a freed joint with its motors off cannot carry the hull and the ship settles onto
+    // its belly (2026-12-07, the small rig: the hips ended 3-6 units above the terrain).
+    for (index, (assembly, _, _)) in picked.iter().enumerate() {
+        if is_active(index, settings) {
+            continue;
+        }
+        crate::battle::set_angle_limit(assembly.hip, true);
+        crate::battle::set_angle_limit(assembly.knee, true);
     }
 
     // A placeholder model; `take_models` replaces it once the joints have settled.
@@ -858,6 +927,8 @@ fn arm(creature: usize) -> Option<Walk> {
             last_a1: 0.0,
             last_a2: 0.0,
             gap: f32::MAX,
+            stroke: 0.0,
+            short_logged: false,
         })
         .collect();
 
