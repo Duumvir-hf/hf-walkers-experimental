@@ -938,7 +938,7 @@ log, and `trot front is +x` is inferred correctly. What it measured:
 * **Why the swing undershoots.** The swing's eased path needs 57-80 deg/s of joint speed and
   `servo_speed` was 1.0 rad/s, so the leg spent the whole swing at its cap and still arrived short.
 
-Changes in this build (`DC294DE7…`, 122 tests):
+Changes in this build (`3D5D4672…`, 122 tests):
 
 * **The stroke is the horizontal slide again.** `stance_pull` (`duty * stride`, `13.2` by default)
   is how far the foot wish slides behind its plant over one stance; it scales with the leg's reach
