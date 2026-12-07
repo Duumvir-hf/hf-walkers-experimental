@@ -709,7 +709,7 @@ fn drive(
         gait::drive_joint(leg.assembly.knee, knee_rate, torque, settings.servo_speed);
     }
 
-    report.foot = gait::foot_point(leg.assembly.calf).unwrap_or_default();
+    report.foot = gait::foot_world(leg.assembly.calf, leg.ik.foot_shift).unwrap_or_default();
     report.velocity = gait::body_velocity(leg.assembly.calf).unwrap_or_default();
     report.error = gait::distance(report.foot, target);
     report.ground = gait::ground_under(report.foot.x);
@@ -732,20 +732,20 @@ fn drive(
         && clearance <= settings.foot_capture;
     if plant_grip {
         if settings.stance_pin {
-            gait::pin_foot(leg.assembly.calf, leg.plant);
+            gait::pin_foot(leg.assembly.calf, leg.ik.foot_shift, leg.plant);
         }
         gait::hold_body(leg.assembly.calf);
-        report.foot = gait::foot_point(leg.assembly.calf).unwrap_or(report.foot);
+        report.foot = gait::foot_world(leg.assembly.calf, leg.ik.foot_shift).unwrap_or(report.foot);
         report.error = gait::distance(report.foot, target);
     } else if capture {
         let at = Vec2 {
             x: report.foot.x,
             y: ground_here,
         };
-        gait::pin_foot(leg.assembly.calf, at);
+        gait::pin_foot(leg.assembly.calf, leg.ik.foot_shift, at);
         gait::hold_body(leg.assembly.calf);
         report.clamped = true;
-        report.foot = gait::foot_point(leg.assembly.calf).unwrap_or(report.foot);
+        report.foot = gait::foot_world(leg.assembly.calf, leg.ik.foot_shift).unwrap_or(report.foot);
         report.error = gait::distance(report.foot, target);
     }
 
@@ -780,6 +780,7 @@ fn arm(creature: usize) -> Option<Walk> {
         l2: 1.0,
         theta0: 0.0,
         phi0: 0.0,
+        foot_shift: Vec2 { x: 0.0, y: 0.0 },
         start: Vec2 { x: 0.0, y: 0.0 },
         target: Vec2 { x: 0.0, y: 0.0 },
     };

@@ -93,6 +93,10 @@ const BODY_JOINTS: usize = 0x230;
 const BODY_LOGIC: usize = 0x3c4;
 /// The body's own b2 body (`Body+0x178`).
 const BODY_B2: usize = 0x178;
+/// The part's mesh bounding box: centre (`+0x210/+0x214`) and width/height (`+0x218/+0x21c`), in
+/// part-local coordinates (`Body_ComputeMeshBounds 0x140054720`).
+const BODY_MESH_CENTRE: usize = 0x210;
+const BODY_MESH_SIZE: usize = 0x218;
 /// The player's own ship (`Profile_IsPlayerShip` tests exactly this byte).
 const BODY_PLAYER: usize = 0xbd4;
 /// The creature's gear aggregate: `3` = deployed.
@@ -128,8 +132,9 @@ struct Sample {
 /// The two-link model of one leg, measured once from the live pose.
 ///
 /// The pins come from the joints' own shifts (thigh-local, the same values `ShipLink_SnapBodyToAnchor`
-/// moves the bodies onto), so the model follows the hull exactly; the foot point is the calf's lowest
-/// point at the moment the model was taken, kept at a fixed angle relative to the calf.
+/// moves the bodies onto), so the model follows the hull exactly; the foot point is the **distal edge
+/// of the calf's own bounding box**, a fixed point in the calf frame, so it is the same point at every
+/// calf angle (the earlier "lowest point" model drifted with the pose).
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Ik {
     /// The hip pin in the thigh's own frame (`Joint.shiftB` of the hip).
@@ -142,6 +147,8 @@ pub(crate) struct Ik {
     pub(crate) theta0: f32,
     /// The foot-point direction relative to the calf's angle, constant.
     pub(crate) phi0: f32,
+    /// The foot point in the calf's own frame (the middle of its distal edge).
+    pub(crate) foot_shift: Vec2,
     /// Where the foot point was when the lift started.
     pub(crate) start: Vec2,
     /// Where the foot point should be right now.
@@ -917,7 +924,8 @@ pub(crate) fn ik_model(assembly: Assembly) -> Option<Ik> {
 
     let a1 = body_angle(assembly.thigh)?;
     let a2 = body_angle(assembly.calf)?;
-    let foot = foot_point(assembly.calf)?;
+    let foot_shift = calf_tip(assembly.calf, assembly.knee)?;
+    let foot = local_to_world(assembly.calf, foot_shift)?;
     let l2 = distance(knee, foot);
     if !(l2 > 0.5) {
         return None;
@@ -929,9 +937,109 @@ pub(crate) fn ik_model(assembly: Assembly) -> Option<Ik> {
         l2,
         theta0: wrap_angle(angle_between(hip, knee) - a1),
         phi0: wrap_angle(angle_between(knee, foot) - a2),
+        foot_shift,
         start: foot,
         target: foot,
     })
+}
+
+/// The calf-local point at the middle of its **distal edge**: the two corners of the part's own
+/// bounding box farthest from the knee pin, averaged.
+///
+/// The game's own `Frame_GetOrientedSize` only swaps W/H near 90 degrees, so it is not the lowest
+/// point at any other calf angle; this point is fixed in the calf frame instead, which is what the
+/// two-link model needs.
+fn calf_tip(calf: usize, knee_joint: usize) -> Option<Vec2> {
+    let pin = joint_shift(knee_joint, JOINT_SHIFT_B)?;
+    let (centre, width, height) = mesh_box(calf)?;
+
+    let half = Vec2 {
+        x: width * 0.5,
+        y: height * 0.5,
+    };
+    let corners = [
+        offset(
+            centre,
+            Vec2 {
+                x: -half.x,
+                y: -half.y,
+            },
+        ),
+        offset(
+            centre,
+            Vec2 {
+                x: half.x,
+                y: -half.y,
+            },
+        ),
+        offset(
+            centre,
+            Vec2 {
+                x: half.x,
+                y: half.y,
+            },
+        ),
+        offset(
+            centre,
+            Vec2 {
+                x: -half.x,
+                y: half.y,
+            },
+        ),
+    ];
+
+    // The two corners farthest from the knee pin (the distal edge), averaged.
+    let mut first = corners[0];
+    let mut second = corners[1];
+    let mut first_d = distance(pin, corners[0]);
+    let mut second_d = distance(pin, corners[1]);
+    if second_d > first_d {
+        std::mem::swap(&mut first, &mut second);
+        std::mem::swap(&mut first_d, &mut second_d);
+    }
+    for corner in &corners[2..] {
+        let d = distance(pin, *corner);
+        if d > first_d {
+            second = first;
+            second_d = first_d;
+            first = *corner;
+            first_d = d;
+        } else if d > second_d {
+            second = *corner;
+            second_d = d;
+        }
+    }
+
+    Some(Vec2 {
+        x: (first.x + second.x) * 0.5,
+        y: (first.y + second.y) * 0.5,
+    })
+}
+
+/// The part's mesh bounding box: centre and full width/height, in part-local coordinates.
+fn mesh_box(part: usize) -> Option<(Vec2, f32, f32)> {
+    if part == 0 || !mem::readable(part + BODY_MESH_CENTRE, 0x10) {
+        return None;
+    }
+
+    // SAFETY: the four floats were just proved readable.
+    let (centre, width, height) = unsafe {
+        (
+            Vec2 {
+                x: mem::read_f32(part + BODY_MESH_CENTRE),
+                y: mem::read_f32(part + BODY_MESH_CENTRE + 4),
+            },
+            mem::read_f32(part + BODY_MESH_SIZE),
+            mem::read_f32(part + BODY_MESH_SIZE + 4),
+        )
+    };
+    let usable = centre.x.is_finite()
+        && centre.y.is_finite()
+        && width.is_finite()
+        && height.is_finite()
+        && width > 0.1
+        && height > 0.1;
+    usable.then_some((centre, width, height))
 }
 
 /// The leg's live geometry: the two pins, the foot point and the two body angles.
@@ -1067,17 +1175,17 @@ pub(crate) fn body_angle(part: usize) -> Option<f32> {
     angle.is_finite().then_some(angle)
 }
 
-/// Teleports a part so its foot point sits exactly on `plant`.
+/// Teleports a part so its foot point (the calf-local `shift`) sits exactly on `plant`.
 ///
 /// This is the hard half of the grip: zeroing the velocity only damps the creep, while moving the
 /// body back every frame pins the foot to the ground the way a temporary joint would, without
 /// creating a joint for the game to tear down. The reaction goes through the leg's own joints, so
 /// the hull is what has to move.
-pub(crate) fn pin_foot(part: usize, plant: Vec2) -> bool {
+pub(crate) fn pin_foot(part: usize, shift: Vec2, plant: Vec2) -> bool {
     let Some(world) = battle::world_point(part) else {
         return false;
     };
-    let Some(foot) = foot_point(part) else {
+    let Some(foot) = local_to_world(part, shift) else {
         return false;
     };
     let (dx, dy) = (plant.x - foot.x, plant.y - foot.y);
@@ -1137,25 +1245,9 @@ pub(crate) fn body_velocity(part: usize) -> Option<Vec2> {
     velocity.x.is_finite().then_some(velocity)
 }
 
-/// The foot point: the part's world centre plus half its oriented height (y grows downwards, so
-/// this is its lowest point).
-pub(crate) fn foot_point(part: usize) -> Option<Vec2> {
-    let world = battle::world_point(part)?;
-    let mut point = Vec2 {
-        x: world.x,
-        y: world.y,
-    };
-    let mut size = Vec2::default();
-    // SAFETY: the part belongs to the creature being probed and is live.
-    unsafe { oriented_size(part, &mut size) };
-    let half = if size.y.is_finite() && size.y > 0.0 {
-        size.y * 0.5
-    } else {
-        0.0
-    };
-    point.y += half;
-
-    Some(point)
+/// The world position of a point fixed in a part's own frame (the calf's foot tip).
+pub(crate) fn foot_world(part: usize, shift: Vec2) -> Option<Vec2> {
+    local_to_world(part, shift)
 }
 
 /// Where the foot point should be in a given phase of the cycle.
