@@ -32,6 +32,16 @@ const REACH_MARGIN: f32 = 0.95;
 /// The fraction of a swing at which the foot reaches its plant; the rest is the settle that lets the
 /// servo extend into it (see `drive`).
 const SWING_ARRIVE: f32 = 0.8;
+
+/// How far the knee may fold from its arming pose, in degrees.
+const KNEE_FOLD: f32 = 140.0;
+/// How far the knee may unfold from its arming pose, in degrees.
+///
+/// The deployed pose is the L (the calf is 90 degrees from the thigh), so straight is 90 degrees away
+/// and this stops 20 short of it — the "nearly straight, not broken" range. The old movement cone
+/// allowed `calf_out` 130, which is 40 degrees *past* straight; the knee inverts there and the leg
+/// snaps.
+const KNEE_UNFOLD: f32 = 70.0;
 /// A foot this far from its plant means the plants belong to another scene; stop instead of
 /// dragging the hull across the map.
 const STALE_PLANT: f32 = 200.0;
@@ -1103,6 +1113,25 @@ fn take_models(walk: &mut Walk) -> bool {
         leg.rest_a1 = leg.last_a1;
         leg.rest_a2 = leg.last_a2;
         leg.knee_in = knee_inward(ik, hip, leg.rest_a1, leg.rest_a2);
+        // Give the knee its own range instead of none: it may fold far (the swing and the stance fold
+        // it) but only 70 degrees towards straight — the deployed pose is the L, so straight is 90
+        // degrees away and the joint stops 20 short of it. Without this a pinned foot that the hull has
+        // moved away from forces the leg past straight and the knee inverts (2026-12-08: -133 degrees
+        // from arming, i.e. 43 past straight, and the leg snapped).
+        let rest_joint = gait::joint_angle(leg.assembly.knee);
+        let rest_joint = if rest_joint.is_finite() {
+            rest_joint
+        } else {
+            0.0
+        };
+        let fold = KNEE_FOLD.to_radians();
+        let unfold = KNEE_UNFOLD.to_radians();
+        let (low, high) = if leg.knee_in >= 0.0 {
+            (rest_joint - unfold, rest_joint + fold)
+        } else {
+            (rest_joint - fold, rest_joint + unfold)
+        };
+        crate::battle::limit_joint(leg.assembly.knee, low, high);
         seen.push((index, leg.assembly, leg.offset, ik, leg.corner, plant));
     }
 

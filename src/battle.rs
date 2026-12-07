@@ -121,8 +121,14 @@ const JOINT_TYPE: usize = 0xd0;
 ///
 /// `Joint_CreateB2Joint` copies it into the b2 def's `enableLimit`.
 const JOINT_ANGLE_ENABLE: usize = 0xf4;
+/// `Joint.angleMin`/`angleMax`, the revolute's own limit pair.
+const JOINT_ANGLE_MIN: usize = 0xfc;
+const JOINT_ANGLE_MAX: usize = 0x100;
 /// `b2RevoluteJoint::m_enableLimit`, the live copy the solver tests.
 const B2_ENABLE_LIMIT: usize = 0xac;
+/// `b2RevoluteJoint::m_lowerAngle`/`m_upperAngle`.
+const B2_LOWER_ANGLE: usize = 0xb4;
+const B2_UPPER_ANGLE: usize = 0xb8;
 const JOINT_CW: usize = 0x110;
 const JOINT_SIZE: usize = 0x118;
 /// `b2DistanceJoint::m_frequencyHz`.
@@ -474,6 +480,40 @@ pub(crate) fn set_angle_limit(joint: usize, enabled: bool) {
 
     // SAFETY: the live b2 revolute was just proved readable.
     unsafe { mem::write_u8(b2 + B2_ENABLE_LIMIT, on) };
+}
+
+/// Sets a revolute's angular limit to `[min, max]` and turns it on, in the game joint and in the live
+/// b2 joint.
+///
+/// This is the knee's safety: the gait needs the design's deploy/retract limits out of the way, but a
+/// knee that unfolds past straight inverts (2026-12-08: the front calves reached 43 degrees past
+/// straight while the hull was held and the leg snapped), so it is given a wide range that stops just
+/// short of the straight pose instead of no range at all.
+pub(crate) fn limit_joint(joint: usize, min: f32, max: f32) {
+    if !min.is_finite() || !max.is_finite() || !mem::readable(joint, JOINT_CW + 8) {
+        return;
+    }
+
+    // SAFETY: the joint was just proved readable, and these are its own limit fields.
+    unsafe {
+        mem::write_f32(joint + JOINT_ANGLE_MIN, min);
+        mem::write_f32(joint + JOINT_ANGLE_MAX, max);
+        mem::write_u8(joint + JOINT_ANGLE_ENABLE, 1);
+    }
+
+    // SAFETY: the b2 pointer sits in the same readable range.
+    let b2 = unsafe { mem::read::<usize>(joint + JOINT_B2) };
+    if b2 == 0 || !mem::readable(b2 + B2_ENABLE_LIMIT, 1) {
+        return;
+    }
+
+    // SAFETY: the live b2 revolute was just proved readable; `m_lowerAngle`/`m_upperAngle` are what
+    // its solver reads, so writing them is enough (no re-create needed).
+    unsafe {
+        mem::write_f32(b2 + B2_LOWER_ANGLE, min);
+        mem::write_f32(b2 + B2_UPPER_ANGLE, max);
+        mem::write_u8(b2 + B2_ENABLE_LIMIT, 1);
+    }
 }
 
 /// Writes the strut stiffness the deployed pose uses, so the leg holds the hull the way a leg that

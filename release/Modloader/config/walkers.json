@@ -57,7 +57,7 @@
     "pitch_gain": 0.45,
     "thigh_cone_degrees": 45.0,
     "calf_in_degrees": 90.0,
-    "calf_out_degrees": 45.0,
+    "calf_out_degrees": 70.0,
     "log_interval": 0.5,
     "servo_gain": 4.0,
     "servo_speed": 2.0,
