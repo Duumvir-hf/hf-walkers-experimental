@@ -1053,7 +1053,42 @@ What the next check must answer:
 3. Does the ship spawn just above the visible ground (the spawn now uses the brick top too)?
 4. Does the walk still move, or do the holds stall the stroke (`moved` per cycle)?
 
+### The leader was planted under the hip (2026-12-08, 01:02 log)
+
+`Modloader\logs\Highfleetcracked_2026-12-08_01-02-17.log` (build `A617B2CB…`, small `FAST_A` rig).
+The user: the leading legs are "a bit too shy, they're not leading enough and thus they are slowing
+down the ship". **Confirmed by the log:**
+
+* Every leg logs `landed 4.8-5.8 short of its plant`. The plan is `hip_at_swing_start + leading_step`
+  (0.5 stride = 5 units), but a swing takes `1 - duty` = 0.9 s of the 2 s cycle and the hull is
+  already walking, so the hip moves ~4.5 units while the foot is in the air. The foot therefore lands
+  **at or behind its own hip** (at 2.5 s: foot 1417.6 against hip 1415.6 with the walk toward -x).
+  A stance that starts under the hip has no forward reach, so the stroke's pull is mostly vertical.
+* The measured speed is **3.4-3.9 u/s against the 5 u/s** `stride / period` asks for — so the ship is
+  slower than its own gait, as the user said.
+
+Changes in this build (`2219B6E5…`, 125 tests):
+
+* **The plant includes the swing's share of the cycle**: `stride * (step + 1 - duty) * scale` ahead of
+  the hip, so the foot lands where the hip *will* be, not where it was. Every leg gets it (a trailing
+  foot planted behind the hip lifts the hull for the same reason).
+* `leading_step` 0.5 -> **0.8** (a visibly longer lead), `trailing_step` stays 0.5.
+
+What the next check must answer:
+
+1. At the start of a stance the `foot` column must be *ahead* of its `hip` column in the walk
+   direction (both are printed per leg).
+2. `landed N short` should be smaller, and even when it fires the foot must end up ahead.
+3. `moved` should climb toward one stride per cycle (5 u/s small / ~10 heavy). If it plateaus below,
+   raise `stance_pull`: the stroke *is* the speed (`stance_pull` units per stance, and one stride per
+   cycle is the target).
+4. The pitch: the first battle still ramped `pitch 0 -> 12` degrees in 3.5 s before standing down, so
+   if it still rears, `pitch_gain` up (the plant fix should also help, since a longer forward reach
+   makes the stroke more horizontal).
+
 ## Damage and failure
+
+
 
 Legs are ordinary damageable parts.
 A destroyed thigh/calf breaks its chain; the controller drops that chain and keeps the rest walking,
