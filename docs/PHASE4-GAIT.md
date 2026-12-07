@@ -968,6 +968,52 @@ What the next check must answer:
 4. Does the hull ever look like it is being *dragged* (velocity > 2x the gait speed) or sliding
    while `passive`? That would be the idle legs again, or the pin.
 
+### The 00:30 play check: the stroke ran while standing, and the drive rears the hull (2026-12-08)
+
+`Modloader\logs\Highfleetcracked_2026-12-08_00-30-20.log` (build `3D5D4672…`, 4 battles, 224 walker
+lines, no crash). The user: the legs lift the whole hull too much, and it tilts *against* the walk
+direction (A tips it clockwise and the left/back legs cannot reach the ground; D the other way), but
+"much better than before". The log agrees on both counts:
+
+* Battle with the heavy rig, level start (`angle 0.0` at 0.5 s): in the **first walking second the hull
+  rises 7.6 units** (`hull y 143.2 -> 135.6`) with all four feet on the ground, then **pitches
+  0.3 -> 3.1 -> 23.1 degrees** over the next two seconds while the trailing legs fall behind
+  (`passive (plant out of reach)`, `clr` 5 -> 14). The trot then stands down on the 35-degree tip
+  limit, and the *next* battle arms at **58 degrees** because `angle_start` is whatever pose the hull
+  is in when `take_models` runs.
+* The rise is the stroke: the slide pushes every target *away* from its hip. A trailing leg is already
+  extended, so the same horizontal slide demands far more length than a leading leg gives back, and the
+  net is more leg length -> the hull goes up; once up, the trailing plants are out of reach and only
+  the leading legs drive -> the rear lifts (the observed tilt).
+* The stroke also ran while the trot **stood still**. `leg.stroke` ramped with `dt` whenever a foot was
+  planted, so with no key held the targets slid 4-5 units and the hull was dragged 5 units and rolled
+  34 degrees (battle 1: `tgt0x -1429.2 -> -1434.7` from 0.5 s to 2.0 s, `moved -5.2`).
+* The tilt the user asked to keep: the hull should stay on the **terrain's** tilt. Nothing in the mod
+  levels it to the world; the reference is `angle_start`, i.e. the deployed pose on that slope.
+
+Changes in this build (`07EE6987…`, 123 tests):
+
+* **The stance slide is a rate, and only runs while the cycle clock runs** (`drive`'s `advance` is 0
+  while the trot stands). It resets when the leg lifts. One stance still advances the hull one
+  `stance_pull`, so the speed is unchanged.
+* **The stance legs hold the hull's height and pitch** (`stance_correction`): both errors are measured
+  from the arming pose, so the terrain's tilt is the zero, and the height is the hull's gap **above the
+  ground under it** (not an absolute altitude), so a slope is followed instead of fought. A risen hull
+  gets a wish above its plants (the legs shorten and pull it back down); a pitched hull gets a wish
+  *below* the plant on the low end and above it on the high end (the low end is lengthened and pushed
+  up, the high end pulled down). New keys `height_gain` (0.6) and `pitch_gain` (0.30, per radian per
+  unit of the hip's x offset).
+* The frame line's hull tail gained `pitch <degrees since arming>` and `rise <units>`, so the next log
+  says whether the holds are working or fighting.
+
+What the next check must answer:
+
+1. Does `rise` stay within a unit or two through a walk, and `pitch` within a few degrees?
+2. Does `moved` still reach one stride per cycle (5 u/s small rig, ~10 u/s heavy), or do the holds
+   stall the stroke?
+3. If the hull still rears: raise `pitch_gain`; if it oscillates or sinks: lower `height_gain`.
+4. Does the hull keep the slope's tilt on uneven ground (the holds must not flatten it)?
+
 ## Damage and failure
 
 Legs are ordinary damageable parts.
