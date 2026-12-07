@@ -48,6 +48,8 @@
 //!     "strut_hz": 1.0,
 //!     "stance_grip": true,
 //!     "stance_grip_gap": 2.0,
+//!     "foot_capture": 3.5,
+//!     "draw_targets": false,
 //!     "leading_step": 0.5,
 //!     "trailing_step": 0.0,
 //!     "stance_pull": 5.0,
@@ -361,8 +363,17 @@ pub(crate) struct Gait {
     /// A stance servo alone lets the hull drift over its feet; freezing the foot makes the hull
     /// rotate over it, which is where a step's traction comes from.
     pub(crate) stance_grip: bool,
-    /// How far a foot may be from its plant and still be gripped, in game units.
+    /// How far a foot may be from a plant (or above the terrain) and still be gripped, in game
+    /// units.
     pub(crate) stance_grip_gap: f32,
+    /// Clamp a stance foot onto the terrain when its lowest point is this close to it (`0` = never).
+    ///
+    /// A stance foot that stops a couple of units above the ground has no contact, so the servo
+    /// keeps pulling; snapping it onto the heightmap turns that into a real foothold, the way
+    /// From the Depths does with its leg contact radius.
+    pub(crate) foot_capture: f32,
+    /// Draw the active legs' wish position, plant and foot as small squares in the battle world.
+    pub(crate) draw_targets: bool,
     /// How far the leading leg of a group plants ahead of its hip, in `stride` units.
     ///
     /// A designated leg on the leading side of the hull (front while walking forward) reaches out;
@@ -408,6 +419,8 @@ impl Default for Gait {
             strut_hz: 1.0,
             stance_grip: true,
             stance_grip_gap: 2.0,
+            foot_capture: 3.5,
+            draw_targets: false,
             leading_step: 0.5,
             trailing_step: 0.0,
             stance_pull: 5.0,
@@ -687,6 +700,12 @@ impl Config {
                 errors.push(format!(
                     "gait.stance_grip_gap: {} is not usable",
                     self.gait.stance_grip_gap
+                ));
+            }
+            if !self.gait.foot_capture.is_finite() || self.gait.foot_capture < 0.0 {
+                errors.push(format!(
+                    "gait.foot_capture: {} is not usable",
+                    self.gait.foot_capture
                 ));
             }
             for (field, value) in [

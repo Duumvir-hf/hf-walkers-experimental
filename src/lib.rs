@@ -21,6 +21,7 @@ mod gait;
 mod legs;
 mod mem;
 mod motion;
+mod overlay;
 mod patches;
 mod sound;
 mod sweep;
@@ -248,6 +249,21 @@ unsafe fn install() -> Result<(), String> {
         }
     } else {
         log::info!("hf_walkers: lift probe disabled (lift_probe.enabled is false)");
+    }
+
+    // The debug overlay: the wish position, the plant and the live foot in the battle world.
+    if snapshot().is_some_and(|config| config.gait.enabled && config.gait.draw_targets) {
+        // SAFETY: the site is the battle HUD's marker pass entry, pinned to the Steam 1.163 build.
+        match unsafe {
+            session.detour_trampoline(overlay::SITE, overlay::STOLEN.len(), overlay::trampoline())
+        } {
+            Ok(_) => log::info!(
+                "hf_walkers: target overlay hooked at {:#x} (resumes at {:#x})",
+                overlay::SITE,
+                overlay::CONTINUATION
+            ),
+            Err(error) => log::warn!("hf_walkers: target overlay not installed: {error}"),
+        }
     }
 
     // SAFETY: the sites were prepared above; the session installs as one batch.

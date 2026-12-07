@@ -93,6 +93,37 @@ static LAST_COMPLAINT: Mutex<Option<&'static str>> = Mutex::new(None);
 /// The creature whose "waiting for the ground" line was already printed.
 static WAITING_FOR: Mutex<usize> = Mutex::new(0);
 
+/// What the debug overlay draws for one driven leg.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Marker {
+    /// The IK target (the wish position).
+    pub(crate) target: Vec2,
+    /// The plant the foot is being held on.
+    pub(crate) plant: Vec2,
+    /// Where the foot point actually is.
+    pub(crate) foot: Vec2,
+}
+
+/// The markers of the last frame, and the game clock when they were written.
+static MARKERS: Mutex<Vec<Marker>> = Mutex::new(Vec::new());
+static MARKERS_AT: Mutex<Option<f64>> = Mutex::new(None);
+
+/// The markers to draw, or `None` when the trot is not writing them any more.
+pub(crate) fn markers() -> Option<Vec<Marker>> {
+    let now = mem::game_clock()?;
+    let at = (*MARKERS_AT.lock().unwrap_or_else(|error| error.into_inner()))?;
+    if now < at || now - at > 0.5 {
+        return None;
+    }
+
+    Some(
+        MARKERS
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone(),
+    )
+}
+
 /// True when the hull and every leg hip sit close to the terrain under them.
 ///
 /// Every gait and probe write has to wait for this: the parachute drop, the pre-combat card and the
@@ -235,6 +266,22 @@ pub(crate) fn tick(config: &'static config::Config, dt: f32) {
             });
         }
     }
+
+    // Publish the driven legs' target/plant/foot for the debug overlay.
+    {
+        let mut markers = MARKERS.lock().unwrap_or_else(|error| error.into_inner());
+        markers.clear();
+        for (leg, entry) in walk.legs.iter().zip(report.iter()) {
+            if !entry.idle {
+                markers.push(Marker {
+                    target: entry.target,
+                    plant: leg.plant,
+                    foot: entry.foot,
+                });
+            }
+        }
+    }
+    *MARKERS_AT.lock().unwrap_or_else(|error| error.into_inner()) = mem::game_clock();
 
     if walk.elapsed >= walk.last_log + settings.log_interval {
         log_frame(walk, &report, held);
@@ -447,6 +494,8 @@ struct Report {
     calf_clamped: f32,
     /// `distance(hip, target)` as a fraction of the leg's `l1 + l2`.
     reach: f32,
+    /// The foot was snapped onto the terrain this frame (the contact clamp).
+    clamped: bool,
     /// The live pose of the controlled leg: the hip pin, the two body angles and the two revolute
     /// angles (radians).
     hip: Vec2,
@@ -659,12 +708,36 @@ fn drive(
     // A planted foot must not creep with the hull. The velocity freeze damps it; the position pin
     // holds the foot point on the plant outright, which is what turns the stance servo into a pull
     // on the hull instead of a slide of the foot. The swing releases it.
+    //
+    // A foot that stops just above the terrain is the other half: it has no contact, so the servo
+    // keeps pulling and the hull is what moves. Inside `foot_capture` the foot is snapped onto the
+    // heightmap under it, which is the leg-contact clamp From the Depths uses.
     let gap = gait::distance(report.foot, leg.plant);
-    if stance && !passive && settings.stance_grip && gap <= settings.stance_grip_gap {
+    let plant_grip = stance && !passive && settings.stance_grip && gap <= settings.stance_grip_gap;
+    let ground_here = gait::ground_under(report.foot.x);
+    let clearance = ground_here - report.foot.y;
+    let capture = stance
+        && !passive
+        && settings.foot_capture > 0.0
+        && clearance.is_finite()
+        && clearance <= settings.foot_capture;
+    if plant_grip {
         if settings.stance_pin {
             gait::pin_foot(leg.assembly.calf, leg.plant);
         }
         gait::hold_body(leg.assembly.calf);
+        report.foot = gait::foot_point(leg.assembly.calf).unwrap_or(report.foot);
+        report.error = gait::distance(report.foot, target);
+    } else if capture {
+        let at = Vec2 {
+            x: report.foot.x,
+            y: ground_here,
+        };
+        gait::pin_foot(leg.assembly.calf, at);
+        gait::hold_body(leg.assembly.calf);
+        report.clamped = true;
+        report.foot = gait::foot_point(leg.assembly.calf).unwrap_or(report.foot);
+        report.error = gait::distance(report.foot, target);
     }
 
     report
@@ -984,7 +1057,7 @@ fn log_frame(walk: &Walk, report: &[Report], held: Option<f32>) {
         line.push_str(&format!(
             " | {index} {what} {corner} hip ({:.1}, {:.1}) a1 {:.1} a2 {:.1} j1 {:.1} j2 {:.1} \
              aim {:.1}/{:.1} foot ({:.1}, {:.1}) v ({:.1}, {:.1}) -> ({:.1}, {:.1}) err {:.2} \
-             clr {:.1}; thigh {:+.0}->{:+.0} calf {:+.0}->{:+.0} hull {:+.0} reach {:.2}",
+             clr {:.1}; thigh {:+.0}->{:+.0} calf {:+.0}->{:+.0} hull {:+.0} reach {:.2}{}",
             leg.hip.x,
             leg.hip.y,
             leg.a1.to_degrees(),
@@ -1007,6 +1080,7 @@ fn log_frame(walk: &Walk, report: &[Report], held: Option<f32>) {
             leg.calf_clamped.to_degrees(),
             leg.hull_delta.to_degrees(),
             leg.reach,
+            if leg.clamped { " CLAMP" } else { "" },
         ));
     }
     line.push_str(&format!(
