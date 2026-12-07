@@ -28,7 +28,10 @@ const SETTLE_SECONDS: f32 = 0.5;
 /// The two legs of the trot are half a cycle apart.
 const REAR_OFFSET: f32 = 0.5;
 /// A plant is kept inside this fraction of the leg's full reach.
-const REACH_MARGIN: f32 = 0.9;
+const REACH_MARGIN: f32 = 0.95;
+/// The fraction of a swing at which the foot reaches its plant; the rest is the settle that lets the
+/// servo extend into it (see `drive`).
+const SWING_ARRIVE: f32 = 0.8;
 /// A foot this far from its plant means the plants belong to another scene; stop instead of
 /// dragging the hull across the map.
 const STALE_PLANT: f32 = 200.0;
@@ -757,8 +760,15 @@ fn drive(
         // Eased in time as well as in space, so the foot leaves and meets the ground with no
         // vertical speed; a linear swing slams the foot down at the plant and that impulse tips
         // the hull.
+        //
+        // The foot reaches the plant at `SWING_ARRIVE` of the swing and **holds** there for the rest.
+        // The servo cannot follow the whole of a long, fast swing (it lands 5-8 units short, which
+        // folds the knee: the leading leg comes down at 75-90 degrees instead of the 35-45 a planted
+        // reach should give), so the last fifth of the swing is the time it needs to extend into the
+        // plant before the stance starts.
         leg.slide = 0.0;
-        let eased = smooth(swing_progress(phase, duty));
+        let u = swing_progress(phase, duty);
+        let eased = smooth((u / SWING_ARRIVE).clamp(0.0, 1.0));
         let mut point = gait::lerp(leg.from, leg.to, eased);
         point.y -= settings.lift * (PI * eased).sin();
         point
@@ -1434,6 +1444,23 @@ mod tests {
         assert!((swing_progress(0.5, duty) - 0.0).abs() < 1e-6);
         assert!((swing_progress(0.75, duty) - 0.5).abs() < 1e-6);
         assert!((swing_progress(1.0, duty) - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_swing_reaches_the_plant_before_its_end() {
+        let duty = 0.55;
+        // The wish is at the plant from `SWING_ARRIVE` of the swing onwards, so the servo has the rest
+        // of the swing to extend the leg into it instead of landing short and folded.
+        let arrive = |phase: f32| {
+            let u = swing_progress(phase, duty);
+            smooth((u / SWING_ARRIVE).clamp(0.0, 1.0))
+        };
+        let at_arrive = duty + (1.0 - duty) * SWING_ARRIVE;
+        assert!((swing_progress(at_arrive, duty) - SWING_ARRIVE).abs() < 1e-4);
+        assert!((arrive(at_arrive) - 1.0).abs() < 1e-6);
+        assert!((arrive(1.0) - 1.0).abs() < 1e-6);
+        assert!(arrive(duty) < 1e-6, "it still leaves from the old plant");
+        assert!(arrive(duty + (1.0 - duty) * 0.5) < 1.0);
     }
 
     #[test]
