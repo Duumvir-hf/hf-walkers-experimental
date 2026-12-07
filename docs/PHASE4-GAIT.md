@@ -835,6 +835,41 @@ Caveat: the exact offset is per-brick (`H` varies) and the layer-7 polyline the 
 may differ from the main one the query returns by 5–10 units, so 16 is a starting value. Tune
 `ground_height_offset` until the blue line sits on the drawn surface.
 
+### The overlay draws the real terrain now (2026-12-07, later)
+
+The single sampled point drawn as a horizontal blue line was useless (a horizontal line cannot show a
+slope). The overlay now draws, every battle-HUD frame:
+
+* **blue** — each `lnd_brick`'s collision rectangle near the foot (±500 units): the top edge bright
+  (`0xFF00A0FF`), the rest dim. Read from the body array: `Body+0x178` b2, `+0x1f0 == 0x1f` layer,
+  `+0x8d8 == 0x2a` stage, `+0x218/+0x21c` W/H, b2 `xf.p +0xc` and `sweep.a +0x38`. The fixture is
+  `+-W/2, +-H/2` centred on the body origin, so this *is* the surface the legs collide with.
+* **magenta** — the sampled `Landscape_GroundHeightAt` polyline, every 5 units, i.e. what the model
+  believes the ground is. The gap between the magenta and blue lines is the ground bug, visible.
+* white/amber/green squares for the IK target, plant and foot, plus the cyan cross.
+
+The body walk is ~300 bodies per frame, fine for a debug overlay.
+
+### Direction: plant ahead, and the bow sign (2026-12-07)
+
+Two findings from the "pressing A makes the left leg go under me, as if trying to move right" report:
+
+* **`trailing_step -0.5` planted a trailing leg *behind* its hip in the walk direction**, i.e. under
+  and behind the body — exactly the observed tuck. Set `trailing_step 0.5` (same as the leading leg:
+  every leg plants *ahead* of its hip, and the stance then carries the hull over it). The leading and
+  trailing roles differ by **phase**, not by planting behind.
+* The stance target slides **opposite** the walk direction on purpose: with the foot pinned, the
+  servo cannot move the foot, so it moves the hull the other way. Without ground contact, the leg
+  just reaches backwards and it *looks* like it is trying to walk the other way; with the pin it
+  moves the hull toward the key.
+* The hull's **bow sign** is now inferred from the designated front/back hips' mean x
+  (`walk::front_direction`); `Corner::leads` receives `direction * forward`, so the front legs lead
+  when walking toward the bow even if the bow points -x. Logged once: `trot front is +x/-x`.
+
+The user's axis vocabulary: **left/right is X** (the walking axis), **far/close is Z** (the twin
+copies); the code's designation labels still say FRONT/BACK for X and RIGHT/LEFT for Z, and the
+stored values are unchanged.
+
 ## Damage and failure
 
 Legs are ordinary damageable parts.
