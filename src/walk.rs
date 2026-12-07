@@ -102,6 +102,8 @@ pub(crate) struct Marker {
     pub(crate) plant: Vec2,
     /// Where the foot point actually is.
     pub(crate) foot: Vec2,
+    /// The terrain point under the foot.
+    pub(crate) ground: Vec2,
 }
 
 /// The markers of the last frame, and the game clock when they were written.
@@ -277,6 +279,10 @@ pub(crate) fn tick(config: &'static config::Config, dt: f32) {
                     target: entry.target,
                     plant: leg.plant,
                     foot: entry.foot,
+                    ground: Vec2 {
+                        x: entry.foot.x,
+                        y: entry.ground,
+                    },
                 });
             }
         }
@@ -496,6 +502,8 @@ struct Report {
     reach: f32,
     /// The foot was snapped onto the terrain this frame (the contact clamp).
     clamped: bool,
+    /// The terrain height under the foot's x.
+    ground: f32,
     /// The live pose of the controlled leg: the hip pin, the two body angles and the two revolute
     /// angles (radians).
     hip: Vec2,
@@ -704,6 +712,7 @@ fn drive(
     report.foot = gait::foot_point(leg.assembly.calf).unwrap_or_default();
     report.velocity = gait::body_velocity(leg.assembly.calf).unwrap_or_default();
     report.error = gait::distance(report.foot, target);
+    report.ground = gait::ground_under(report.foot.x);
 
     // A planted foot must not creep with the hull. The velocity freeze damps it; the position pin
     // holds the foot point on the plant outright, which is what turns the stance servo into a pull

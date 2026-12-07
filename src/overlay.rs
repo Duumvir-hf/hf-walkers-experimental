@@ -4,7 +4,8 @@
 //!
 //! * **white** — the IK target (the wish position the foot is being driven to);
 //! * **amber** — the plant the stance holds the foot on (the world point the pull works against);
-//! * **green** — where the foot point actually is.
+//! * **green** — where the foot point actually is;
+//! * **cyan cross** — the terrain point under the foot (the contact the clamp uses).
 //!
 //! # The hook
 //!
@@ -46,9 +47,13 @@ const TARGET_COLOUR: u32 = 0xFFFF_FFFF;
 const PLANT_COLOUR: u32 = 0x99FF_C000;
 /// The live foot, green.
 const FOOT_COLOUR: u32 = 0xFF40_FF40;
+/// The terrain point under the foot, cyan.
+const GROUND_COLOUR: u32 = 0xFF00_E5FF;
 
 /// Half the side of a marker square, in game units (the leg is about 24 units long).
 const HALF: f32 = 2.0;
+/// Half the arm of the ground cross, in game units.
+const CROSS: f32 = 3.0;
 /// The line width the aim line uses.
 const WIDTH: f32 = 1.0;
 
@@ -84,7 +89,34 @@ fn draw() {
         square(marker.target, TARGET_COLOUR);
         square(marker.plant, PLANT_COLOUR);
         square(marker.foot, FOOT_COLOUR);
+        cross(marker.ground, GROUND_COLOUR);
     }
+}
+
+/// A small cross at the terrain point under the foot.
+fn cross(center: Vec2, argb: u32) {
+    line(
+        Vec2 {
+            x: center.x - CROSS,
+            y: center.y,
+        },
+        Vec2 {
+            x: center.x + CROSS,
+            y: center.y,
+        },
+        argb,
+    );
+    line(
+        Vec2 {
+            x: center.x,
+            y: center.y - CROSS,
+        },
+        Vec2 {
+            x: center.x,
+            y: center.y + CROSS,
+        },
+        argb,
+    );
 }
 
 /// A small world-space square centred on `center`.

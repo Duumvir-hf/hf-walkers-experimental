@@ -785,9 +785,9 @@ Two additions, both opt-in/config:
   *visual* foot is really that far away.
 * **`gait.draw_targets` (default false)**: a battle-world overlay, drawn from
   `BattleHud_DrawCombatMarkers`'s entry (`0x14029c5c0`) with `Gfx_DrawWorldLine` (`0x140248ba0`):
-  **white** = the IK wish position, **amber** = the plant, **green** = the live foot point. Each is a
-  4-unit square. New `src/overlay.rs`; installs only when both `gait.enabled` and `draw_targets` are
-  true.
+  **white** = the IK wish position, **amber** = the plant, **green** = the live foot point, **cyan
+  cross** = the terrain point under the foot. Each square is 4 units across. New `src/overlay.rs`;
+  installs only when both `gait.enabled` and `draw_targets` are true.
 
 What the overlay and the next log have to settle: whether the foot the game draws is where the model's
 `foot` is (then `clr 8` is true and the leg cannot reach), or the model's foot point is simply above
