@@ -767,6 +767,32 @@ point**, so an L-deployed calf gives `l2 5.9` while a vertical one gives `12.3` 
 The IK model therefore changes with the deployed pose. A later fix is to put the foot at the calf's
 distal tip (fixed in the calf frame) instead of its lowest point.
 
+### Ground contact clamp + the target overlay (2026-12-07)
+
+The 07:27 log (`spawn_clearance 5`, `trailing_step -0.5`, single leg) showed the leg starting with
+`reach 0.95` and a plant on the ground, then the **hull pitching to +15..18 degrees** within 2 s while
+the foot stayed 7.7–10 units above the terrain (`clr`); by then the plant was out of reach
+(`passive (plant out of reach)`, `reach 1.18 -> 1.24`). So no, the foot was not clamping to the ground
+— it was hanging 8 units up while the leg extension torqued the hull.
+
+Two additions, both opt-in/config:
+
+* **`gait.foot_capture` (default 3.5)**: a stance foot whose lowest point is within that many units of
+  the heightmap under it is **teleported onto the terrain** and its velocity zeroed — the
+  From-the-Depths-style contact clamp. It is independent of the plant: the plant pin still wins when
+  the foot is on its plant, otherwise the ground capture applies. The frame line marks the frame with
+  `CLAMP`. `0` disables it. At a `clr` of 8 this cannot fire; the overlay is there to show whether the
+  *visual* foot is really that far away.
+* **`gait.draw_targets` (default false)**: a battle-world overlay, drawn from
+  `BattleHud_DrawCombatMarkers`'s entry (`0x14029c5c0`) with `Gfx_DrawWorldLine` (`0x140248ba0`):
+  **white** = the IK wish position, **amber** = the plant, **green** = the live foot point. Each is a
+  4-unit square. New `src/overlay.rs`; installs only when both `gait.enabled` and `draw_targets` are
+  true.
+
+What the overlay and the next log have to settle: whether the foot the game draws is where the model's
+`foot` is (then `clr 8` is true and the leg cannot reach), or the model's foot point is simply above
+the visible calf tip (then the capture radius is measured against the wrong point).
+
 ## Damage and failure
 
 Legs are ordinary damageable parts.
