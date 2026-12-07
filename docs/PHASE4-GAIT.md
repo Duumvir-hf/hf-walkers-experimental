@@ -1206,7 +1206,36 @@ What the next check must answer:
    walking, the log will now name the state (`waiting` vs `walking`).
 3. Is the front-leg bounce gone once the holds only act on planted feet?
 
+### The IK was aiming at a straight knee, so a held leg inverted (2026-12-08, 01:47-ish)
+
+Play check of `7111CF5C…` (`walkersmall2` only): **"much better"**, but the legs now try to keep the hull
+level and "over-extend their knees and painfully break them".
+
+* The height/pitch hold commands a wish above or below the plant, and `solve_ik` clamped the target to
+  `l1 + l2 - 0.001` — **exactly the straight-knee singularity**. There the calf's direction is
+  ill-conditioned, so the returned aim is straight or past straight; the revolute limits are freed for
+  the gait, so the joint follows it and the knee inverts (the leg "breaks").
+* The hold is the part that pushes the wish that far: at `pitch_gain 0.45` a 34-degree pitch on a
+  35-unit hip offset asks for ~9 units, more than the reach left by a plant at 0.94.
+
+Change in this build (`BDD1EFA2…`, 126 tests):
+
+* **`solve_ik` stops at `KNEE_EXTEND = 0.97` of `l1 + l2`**, which leaves the knee about 28 degrees off
+  straight — inside the 15-45 degree "nearly straight" band the leading plant wants, and far from the
+  singularity. Pinned by the rewritten test `an_unreachable_target_stops_short_of_a_straight_knee`
+  (the solved foot lands at 0.97 of the length and the knee stays well off straight).
+
+What the next check must answer:
+
+1. Do the knees stay whole (no inversion) while the holds work? The `reach` column should now stop at
+   0.97 instead of 1.00.
+2. Does the hull still hold its height/tilt, or is `pitch_gain 0.45` too strong now? Lower it if the legs
+   look permanently maxed out; raise it if the roll returns.
+3. The big rig (`walkersmall2biglegs`) is untested on these last two builds.
+
 ## Damage and failure
+
+
 
 
 
