@@ -460,12 +460,24 @@ fn free_leg_limits() -> bool {
 /// `b2RevoluteJoint.m_enableLimit` (+0xac) is what the solver tests. The min/max values are left as
 /// the design wrote them, because the vanilla gear snap chose its deployed pose from them.
 fn free_angle_limit(joint: usize) {
+    set_angle_limit(joint, false);
+}
+
+/// Turns a revolute's angular limit on or off in the game joint and in the live b2 joint.
+///
+/// Clearing it is what lets the gait swing past the design's deploy ends; turning it back on restores
+/// the design's support pose, which is what an idle leg stands on. A leg whose pose is outside the
+/// limits after they were cleared is pushed back onto them by the solver, which is the deployed pose
+/// the gear snap itself chose.
+pub(crate) fn set_angle_limit(joint: usize, enabled: bool) {
     if !mem::readable(joint + JOINT_ANGLE_ENABLE, 8) {
         return;
     }
 
+    let on = u8::from(enabled);
+
     // SAFETY: the byte was just proved readable and belongs to the live joint.
-    unsafe { mem::write_u8(joint + JOINT_ANGLE_ENABLE, 0) };
+    unsafe { mem::write_u8(joint + JOINT_ANGLE_ENABLE, on) };
 
     // SAFETY: the b2 pointer sits in the same readable range.
     let b2 = unsafe { mem::read::<usize>(joint + JOINT_B2) };
@@ -474,7 +486,7 @@ fn free_angle_limit(joint: usize) {
     }
 
     // SAFETY: the live b2 revolute was just proved readable.
-    unsafe { mem::write_u8(b2 + B2_ENABLE_LIMIT, 0) };
+    unsafe { mem::write_u8(b2 + B2_ENABLE_LIMIT, on) };
 }
 
 /// Writes the strut stiffness the deployed pose uses, so the leg holds the hull the way a leg that
