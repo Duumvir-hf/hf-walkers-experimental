@@ -890,6 +890,21 @@ slid *backwards* over the stance. Replaced with the mechanism he described:
   layer/stage filter, so stray mid-air rectangles should be gone.
 * `ground_height_offset` lowered to **13** (the magenta sampled line was slightly above the bricks).
 
+### What the magenta line is, and flat ground (2026-12-07)
+
+The magenta line is **not** sampled from the collision bricks. It is `gait::ground_under(x)` at
+every 5 units, which is `Landscape_GroundHeightAt` (the generator's polyline) **minus**
+`ground_height_offset`. The blue rectangles are the only mesh-derived ground; the magenta is the
+model's own idea of the ground. With flat ground the polyline is a level strip and the two should
+coincide apart from the offset.
+
+New top-level `flat_ground` (default **true**) installs the `hf_wrap` recipe at
+`generateCityLandscape`'s entry (`0x1402eeb90`, stolen `MOV [RSP+8],RBX`, continuation
+`0x1402eeb95`): the trampoline zeroes `LVL_LANDSCAPE_L1` (`0x1403c2b70`, noise 200..800) and
+`LVL_LANDSCAPE_HILL` (`0x147fc6fa0`, 0..1) before replaying the entry. The scene writes those two
+globals in code, so no level file can flatten the ground; `L1 = HILL = 0` leaves the generator's own
+~±20 wobble, i.e. a straight, level strip, not a pixel-perfect edge. New `src/terrain.rs`, 2 tests.
+
 ## Damage and failure
 
 Legs are ordinary damageable parts.
