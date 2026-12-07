@@ -74,6 +74,9 @@ struct Walk {
     clock: f32,
     /// `+1` walks toward +x, `-1` toward -x.
     direction: f32,
+    /// The world sign of the hull's front, from the designated front/back hips (`+1` = the front
+    /// hips sit at higher x). Walking toward the front means `direction * forward > 0`.
+    forward: f32,
     /// Keys released: finish the cycle, then stand.
     stopping: bool,
     /// Time since arming, before the models are taken.
@@ -255,6 +258,7 @@ pub(crate) fn tick(config: &'static config::Config, dt: f32) {
             report.push(drive(
                 walk.clock,
                 walk.direction,
+                walk.forward,
                 hull_delta,
                 leg,
                 settings,
@@ -522,6 +526,7 @@ struct Report {
 fn drive(
     clock: f32,
     direction: f32,
+    forward: f32,
     hull_delta: f32,
     leg: &mut Leg,
     settings: &config::Gait,
@@ -542,7 +547,7 @@ fn drive(
         // the trailing one comes down under its own hip. An undesignated leg keeps the neutral half
         // stride, which is what every leg used to take.
         let step = match leg.corner {
-            Some(corner) if corner.leads(direction) => settings.leading_step,
+            Some(corner) if corner.leads(direction * forward) => settings.leading_step,
             Some(_) => settings.trailing_step,
             None => 0.5,
         };
@@ -752,6 +757,38 @@ fn drive(
     report
 }
 
+/// The world sign of the hull's front: `+1` when the designated front hips sit at a higher x.
+///
+/// The designation is hull-relative, so the gait cannot assume the bow points +x: on a ship facing
+/// -x, walking left is walking *forward* and the front legs must lead. With no front/back tags (or
+/// all hips at one x) this stays `+1`, the old behaviour.
+fn front_direction(picked: &[(Assembly, f32, Option<Corner>)]) -> f32 {
+    let mut front = (0.0_f32, 0_usize);
+    let mut back = (0.0_f32, 0_usize);
+    for (assembly, _, corner) in picked {
+        let Some(corner) = corner else {
+            continue;
+        };
+        let Some(hip) = gait::hip_point(*assembly) else {
+            continue;
+        };
+        if corner.is_front() {
+            front = (front.0 + hip.x, front.1 + 1);
+        } else {
+            back = (back.0 + hip.x, back.1 + 1);
+        }
+    }
+
+    if front.1 > 0 && back.1 > 0 {
+        let difference = front.0 / front.1 as f32 - back.0 / back.1 as f32;
+        if difference.abs() > 1.0 {
+            return difference.signum();
+        }
+    }
+
+    1.0
+}
+
 /// Builds the two legs (nothing is measured yet).
 fn arm(creature: usize) -> Option<Walk> {
     for assembly in gait::assemblies(creature) {
@@ -784,6 +821,7 @@ fn arm(creature: usize) -> Option<Walk> {
         start: Vec2 { x: 0.0, y: 0.0 },
         target: Vec2 { x: 0.0, y: 0.0 },
     };
+    let forward = front_direction(&picked);
     let legs = picked
         .into_iter()
         .map(|(assembly, offset, corner)| Leg {
@@ -808,6 +846,7 @@ fn arm(creature: usize) -> Option<Walk> {
         legs,
         clock: 0.0,
         direction: 1.0,
+        forward,
         stopping: false,
         settle: 0.0,
         armed: false,
@@ -1137,6 +1176,12 @@ fn log_setup(walk: &Walk, settings: &config::Gait) {
             hull.y
         );
     }
+    log::info!(
+        "hf_walkers: trot front is {} (from the designated front/back hips); walking toward the \
+         front is direction {:+.0}",
+        if walk.forward > 0.0 { "+x" } else { "-x" },
+        walk.forward
+    );
 }
 
 /// Logs a setup problem once per distinct message.

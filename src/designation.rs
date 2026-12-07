@@ -105,9 +105,12 @@ impl Corner {
         }
     }
 
-    /// True when this corner is on the leading side of the hull for a walk toward `direction`.
-    pub(crate) fn leads(self, direction: f32) -> bool {
-        if direction >= 0.0 {
+    /// True when this corner is on the leading side of the hull for a walk along `walk_forward`.
+    ///
+    /// `walk_forward` is the world direction times the hull's forward sign, so it is positive when
+    /// the walk is toward the hull's front whatever way the bow points in world x.
+    pub(crate) fn leads(self, walk_forward: f32) -> bool {
+        if walk_forward >= 0.0 {
             self.is_front()
         } else {
             !self.is_front()

@@ -50,15 +50,33 @@ const PLANT_COLOUR: u32 = 0x99FF_C000;
 const FOOT_COLOUR: u32 = 0xFF40_FF40;
 /// The terrain point under the foot, cyan.
 const GROUND_COLOUR: u32 = 0xFF00_E5FF;
-/// The presumed ground line and the drop to it, blue.
-const GROUND_LINE_COLOUR: u32 = 0xFF1E_90FF;
+/// The collision bricks' top edges (the real walkable surface), blue.
+const TERRAIN_TOP_COLOUR: u32 = 0xFF00_A0FF;
+/// The rest of each brick's rectangle, dim blue.
+const TERRAIN_BODY_COLOUR: u32 = 0x6600_A0FF;
+/// The sampled `Landscape_GroundHeightAt` polyline (what the model uses), magenta.
+const SAMPLE_COLOUR: u32 = 0xFFFF_40FF;
 
 /// Half the side of a marker square, in game units (the leg is about 24 units long).
 const HALF: f32 = 2.0;
 /// Half the arm of the ground cross, in game units.
 const CROSS: f32 = 3.0;
-/// Half the length of the presumed-ground line, in game units.
-const GROUND_LINE: f32 = 40.0;
+/// How far either side of the foot the terrain is drawn, in game units.
+const TERRAIN_RANGE: f32 = 500.0;
+/// Step of the sampled model-ground polyline, in game units.
+const SAMPLE_STEP: f32 = 5.0;
+
+/// `Body` fields of a ground brick (`lnd_brick`).
+const BODY_LAYER: usize = 0x1f0;
+const BODY_STAGE: usize = 0x8d8;
+const BODY_B2: usize = 0x178;
+const BODY_MESH_SIZE: usize = 0x218;
+/// `b2Body`: `xf.p` and `sweep.a`.
+const B2_POSITION: usize = 0xc;
+const B2_ANGLE: usize = 0x38;
+/// The terrain bricks' layer mask and stage (`battle-terrain.md` §8).
+const BRICK_LAYER: i32 = 0x1f;
+const BRICK_STAGE: i32 = 0x2a;
 /// The line width the aim line uses.
 const WIDTH: f32 = 1.0;
 
@@ -90,43 +108,110 @@ fn draw() {
         return;
     };
 
-    for marker in markers {
+    for marker in &markers {
         square(marker.target, TARGET_COLOUR);
         square(marker.plant, PLANT_COLOUR);
         square(marker.foot, FOOT_COLOUR);
         cross(marker.ground, GROUND_COLOUR);
-        ground_line(marker.foot, marker.ground);
+    }
+    if let Some(first) = markers.first() {
+        terrain(first.foot);
     }
 }
 
-/// The presumed ground under the foot: a long horizontal blue line at the sampled/corrected height,
-/// plus a short drop from the foot down to it, so the gap is readable against the drawn terrain.
-fn ground_line(foot: Vec2, ground: Vec2) {
-    let y = ground.y;
-    if !y.is_finite() {
+/// The actual ground: every terrain brick near the foot, as its collision rectangle with the top
+/// edge highlighted, plus the sampled model polyline (magenta) for comparison.
+fn terrain(foot: Vec2) {
+    if !foot.x.is_finite() {
         return;
     }
-    line(
-        Vec2 {
-            x: foot.x - GROUND_LINE,
-            y,
-        },
-        Vec2 {
-            x: foot.x + GROUND_LINE,
-            y,
-        },
-        GROUND_LINE_COLOUR,
-    );
-    if foot.y.is_finite() && foot.y <= y {
-        line(
-            Vec2 {
-                x: foot.x,
-                y: foot.y,
-            },
-            Vec2 { x: foot.x, y },
-            GROUND_LINE_COLOUR,
-        );
+    let left = foot.x - TERRAIN_RANGE;
+    let right = foot.x + TERRAIN_RANGE;
+
+    // The sampled model ground: one segment per `SAMPLE_STEP` units.
+    let mut previous: Option<Vec2> = None;
+    let mut x = left;
+    while x <= right {
+        let y = crate::gait::ground_under(x);
+        let point = Vec2 { x, y };
+        if let Some(last) = previous {
+            if last.y.is_finite() && y.is_finite() {
+                line(last, point, SAMPLE_COLOUR);
+            }
+        }
+        previous = Some(point);
+        x += SAMPLE_STEP;
     }
+
+    // The collision bricks: static bodies with the ground layer mask and the brick stage.
+    crate::battle::for_each_body(|body| {
+        if !crate::mem::readable(body + BODY_B2, 8)
+            || !crate::mem::readable(body + BODY_LAYER, 4)
+            || !crate::mem::readable(body + BODY_STAGE, 4)
+            || !crate::mem::readable(body + BODY_MESH_SIZE, 8)
+        {
+            return;
+        }
+
+        // SAFETY: every field below was just proved readable.
+        let (b2, layer, stage) = unsafe {
+            (
+                crate::mem::read::<usize>(body + BODY_B2),
+                crate::mem::read::<i32>(body + BODY_LAYER),
+                crate::mem::read::<i32>(body + BODY_STAGE),
+            )
+        };
+        if b2 == 0 || layer != BRICK_LAYER || stage != BRICK_STAGE {
+            return;
+        }
+        if !crate::mem::readable(b2 + B2_POSITION, 0x30) {
+            return;
+        }
+
+        // SAFETY: the b2 transform and the part's box were just proved readable.
+        let (centre, angle, width, height) = unsafe {
+            (
+                Vec2 {
+                    x: crate::mem::read_f32(b2 + B2_POSITION),
+                    y: crate::mem::read_f32(b2 + B2_POSITION + 4),
+                },
+                crate::mem::read_f32(b2 + B2_ANGLE),
+                crate::mem::read_f32(body + BODY_MESH_SIZE),
+                crate::mem::read_f32(body + BODY_MESH_SIZE + 4),
+            )
+        };
+        if !centre.x.is_finite()
+            || !centre.y.is_finite()
+            || !angle.is_finite()
+            || !(width > 0.1)
+            || !(height > 0.1)
+            || centre.x < left
+            || centre.x > right
+        {
+            return;
+        }
+
+        // The fixture is a rectangle `+-W/2, +-H/2` centred on the body origin; the thin axis is
+        // local y, so the local -y edge is the walkable top face.
+        let (sin, cos) = angle.sin_cos();
+        let corner = |lx: f32, ly: f32| Vec2 {
+            x: centre.x + lx * cos - ly * sin,
+            y: centre.y + lx * sin + ly * cos,
+        };
+        let half = Vec2 {
+            x: width * 0.5,
+            y: height * 0.5,
+        };
+        let bl = corner(-half.x, half.y);
+        let br = corner(half.x, half.y);
+        let tr = corner(half.x, -half.y);
+        let tl = corner(-half.x, -half.y);
+
+        line(tl, tr, TERRAIN_TOP_COLOUR);
+        for (a, b) in [(bl, br), (br, tr), (tl, bl)] {
+            line(a, b, TERRAIN_BODY_COLOUR);
+        }
+    });
 }
 
 /// A small cross at the terrain point under the foot.

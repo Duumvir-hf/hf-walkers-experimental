@@ -692,17 +692,16 @@ fn parts_and_bodies(creature: usize) -> Vec<usize> {
 }
 
 /// The creature's own bodies that have a b2 body (the frame plus engines, guns and legs).
-fn bodies_of(creature: usize) -> Vec<usize> {
-    let mut bodies = Vec::new();
-
+/// Visits every live body in the game's body array.
+pub(crate) fn for_each_body(mut visit: impl FnMut(usize)) {
     if !mem::readable(BODY_COUNT, 4) {
-        return bodies;
+        return;
     }
 
     // SAFETY: the count global was just proved readable.
     let count = unsafe { mem::read::<i32>(BODY_COUNT) };
     if !(0..=BODY_SLOTS_MAX).contains(&count) {
-        return bodies;
+        return;
     }
 
     for slot in 0..count as usize {
@@ -713,8 +712,17 @@ fn bodies_of(creature: usize) -> Vec<usize> {
 
         // SAFETY: the array slot was just proved readable.
         let body = unsafe { mem::read::<usize>(address) };
-        if body == 0 || !mem::readable(body + BODY_B2, 8) {
-            continue;
+        if body != 0 {
+            visit(body);
+        }
+    }
+}
+
+fn bodies_of(creature: usize) -> Vec<usize> {
+    let mut bodies = Vec::new();
+    for_each_body(|body| {
+        if !mem::readable(body + BODY_B2, 8) {
+            return;
         }
 
         // SAFETY: the body header was just proved readable.
@@ -727,8 +735,7 @@ fn bodies_of(creature: usize) -> Vec<usize> {
         if owner == creature && b2 != 0 {
             bodies.push(body);
         }
-    }
-
+    });
     bodies
 }
 
