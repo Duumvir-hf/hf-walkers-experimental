@@ -475,7 +475,11 @@ fn clamp_reach(origin: Vec2, want: Vec2, max: f32) -> Vec2 {
 /// the leg is too short to reach it, the plant is pulled onto the closest reachable point and the
 /// ground-gated stance skips the pull (see `drive`).
 fn first_plant(hip: Vec2, x: f32, ground: f32, fallback: Vec2, reach: f32) -> Vec2 {
-    let want = if ground.is_finite() {
+    // A "ground" above the hip cannot be the floor a deployed leg hangs from: the leg is below the
+    // hull, so that value is a stale or foreign body (a scene transition put it 200 units up in the
+    // 2026-12-08 first battle). Plant under the foot instead, so one bad sample cannot make the leg
+    // passive and leave the hull on two legs.
+    let want = if ground.is_finite() && ground >= hip.y {
         Vec2 { x, y: ground }
     } else {
         fallback

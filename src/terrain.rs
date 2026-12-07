@@ -58,6 +58,12 @@ const BRICK_LAYER: i32 = 0x1f;
 const BRICK_STAGE: i32 = 0x2a;
 /// How far a query may reach for the nearest brick before the polyline fallback is used.
 const NEAREST_REACH: f32 = 20.0;
+/// How far a brick's top may sit from the polyline prior and still be believed, in game units.
+///
+/// The bricks are 13.7..18.7 above the chord, and the layer-7 polyline the bricks are built from can
+/// differ from the one the query returns by another few units; a genuine 30-unit ledge still passes,
+/// while a foreign body (a stale arena, a raised prop) does not.
+const VERTICAL_REACH: f32 = 60.0;
 
 /// Zeroes `L1` and `HILL`, then replays the entry and returns to the generator.
 pub(crate) fn trampoline() -> Trampoline {
@@ -119,10 +125,16 @@ static CACHE: Mutex<Cache> = Mutex::new(Cache {
     bricks: Vec::new(),
 });
 
-/// The walkable surface at world `x`: the highest ground brick's top there, or the nearest brick's
-/// within [`NEAREST_REACH`]. `None` when no brick is near (the map, the squad card, an empty scene).
-pub(crate) fn surface_at(x: f32) -> Option<f32> {
-    if !x.is_finite() {
+/// The walkable surface at world `x`, chosen against `prior` (the polyline sample, which is only ever a
+/// few units off for a ground brick).
+///
+/// Among the bricks whose top edge spans `x` (or reach it within [`NEAREST_REACH`]) it takes the one
+/// closest to `prior`, not the highest. A "highest wins" rule picks up anything tall that shares the
+/// ground's layer/stage and oid — a stale body from the scene the ship just left, a raised ledge — and
+/// the 2026-12-08 first battle armed with its front legs planted 37 units above the terrain that way,
+/// so both front legs were `passive` and the hull pitched to the tip guard with no key held.
+pub(crate) fn surface_at(x: f32, prior: f32) -> Option<f32> {
+    if !x.is_finite() || !prior.is_finite() {
         return None;
     }
     let now = mem::game_clock()?;
@@ -134,22 +146,25 @@ pub(crate) fn surface_at(x: f32) -> Option<f32> {
         collect(&mut cache.bricks);
     }
 
-    let mut top = f32::INFINITY;
-    let mut nearest: Option<(f32, f32)> = None;
+    let mut best: Option<(f32, f32)> = None;
     for brick in &cache.bricks {
-        let (gap, y) = brick.top_at(x);
-        if gap <= 0.0 {
-            top = top.min(y);
-        } else if gap <= NEAREST_REACH && nearest.is_none_or(|(best, _)| gap < best) {
-            nearest = Some((gap, y));
+        let (gap, top) = brick.top_at(x);
+        if gap > NEAREST_REACH {
+            continue;
+        }
+        let offset = (top - prior).abs();
+        if offset > VERTICAL_REACH {
+            continue;
+        }
+        // A brick directly over the point beats a nearer one that is further off in height, so seams
+        // are bridged but a foreign body is never preferred.
+        let score = gap * 2.0 + offset;
+        if best.is_none_or(|(best, _)| score < best) {
+            best = Some((score, top));
         }
     }
 
-    if top.is_finite() {
-        Some(top)
-    } else {
-        nearest.map(|(_, y)| y)
-    }
+    best.map(|(_, top)| top)
 }
 
 /// Reads every ground brick of the live body array into `bricks`.

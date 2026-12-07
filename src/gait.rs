@@ -1452,17 +1452,14 @@ pub(crate) fn joint_angle(joint: usize) -> f32 {
 
 /// The walkable ground under `x`, or `NaN` when no ground can be read.
 ///
-/// The real surface is the ground bricks' own top faces ([`crate::terrain::surface_at`]): their height
-/// varies per brick and sits 13.7..18.7 units above the generator's polyline, which is why the
-/// `ground_height_offset` average left feet floating or sunk. The polyline is only a fallback for a
-/// point with no brick nearby (the map, the squad card, a gap between bricks).
+/// The real surface is the ground bricks' own top faces ([`crate::terrain::surface_at`], chosen against
+/// the polyline so a foreign body is never preferred): their height varies per brick and sits
+/// 13.7..18.7 units above the generator's polyline, which is why the `ground_height_offset` average
+/// left feet floating or sunk. The polyline is the fallback for a point with no brick nearby (the map,
+/// the squad card, a gap between bricks).
 pub(crate) fn ground_under(x: f32) -> f32 {
     if !x.is_finite() {
         return f32::NAN;
-    }
-
-    if let Some(top) = crate::terrain::surface_at(x) {
-        return top;
     }
 
     let at = Vec2 { x, y: 0.0 };
@@ -1475,7 +1472,9 @@ pub(crate) fn ground_under(x: f32) -> f32 {
     unsafe { sample(&mut out, &at, &mut segment) };
 
     let offset = crate::snapshot().map_or(0.0, |config| config.ground_height_offset);
-    out.y - offset
+    let prior = out.y - offset;
+
+    crate::terrain::surface_at(x, prior).unwrap_or(prior)
 }
 
 /// `Frame_GetOrientedSize`.
