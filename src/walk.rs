@@ -36,6 +36,8 @@ const STALE_PLANT: f32 = 200.0;
 const TIP_LIMIT: f32 = 0.6;
 /// A hull or hip this far above the terrain is in the air, not standing on it.
 const AIRBORNE_GAP: f32 = 100.0;
+/// The leg reach the authored distances are scaled from (the default rig's `l1 + l2`).
+const REFERENCE_REACH: f32 = 24.0;
 
 /// One leg of the trot.
 #[derive(Clone, Copy, Debug)]
@@ -63,6 +65,8 @@ struct Leg {
     /// Previous frame's body angles, for the servo's damping term.
     last_a1: f32,
     last_a2: f32,
+    /// Last frame's distance from the foot to its plant (gates the stance lift).
+    gap: f32,
 }
 
 /// The walker's current trot.
@@ -551,7 +555,14 @@ fn drive(
             Some(_) => settings.trailing_step,
             None => 0.5,
         };
-        let x = hip.x + direction * settings.stride * step;
+        let reach = leg.ik.l1 + leg.ik.l2;
+        // A step is sized by the leg, so the huge and the small rigs plant comparably far out.
+        let scale = if reach > 1.0 {
+            (reach / REFERENCE_REACH).clamp(0.5, 3.0)
+        } else {
+            1.0
+        };
+        let x = hip.x + direction * settings.stride * step * scale;
         let ground = gait::ground_under(x);
         let want = Vec2 {
             x,
@@ -563,7 +574,7 @@ fn drive(
         };
         // Never ask for a plant the leg can only reach fully stretched: that is the pose where the
         // servo has no leverage and the hull gets thrown instead of walking.
-        leg.to = clamp_reach(hip, want, REACH_MARGIN * (leg.ik.l1 + leg.ik.l2));
+        leg.to = clamp_reach(hip, want, REACH_MARGIN * reach);
     }
     leg.stance = stance;
 
@@ -590,16 +601,23 @@ fn drive(
     let passive = passive_reason.is_some();
 
     let target = if stance {
-        // The stance pulls the hull over the planted foot: its foot target slides behind the plant
-        // as the stance progresses, so the leg has to work against it. With the foot pinned, the
-        // leg cannot reach the target by moving the foot, so the servo moves the hull instead.
-        // A front leg (foot ahead of its hip) shortens and pulls; a rear leg (foot under its hip)
-        // extends and pushes; both move the hull toward the walk direction.
+        // The stance holds the far plant and **shortens the leg** instead of sliding the wish under
+        // the hull: the foot target rises above the plant, so the calf folds inwards and the thigh
+        // lifts. With the foot pinned, the shortening pulls the hull toward the planted foot. The
+        // horizontal `stance_pull` is kept as an optional backward slide (`0` = pure fold).
+        // The lift only starts once the foot has reached the plant, otherwise it would chase the
+        // foot upwards before it ever touches.
         if planted {
             let progress = (phase / duty).clamp(0.0, 1.0);
+            let engaged = leg.gap <= settings.stance_grip_gap;
+            let lift = if engaged {
+                settings.stance_lift * (leg.ik.l1 + leg.ik.l2) * progress
+            } else {
+                0.0
+            };
             Vec2 {
                 x: leg.plant.x - direction * settings.stance_pull * progress,
-                y: leg.plant.y,
+                y: leg.plant.y - lift,
             }
         } else {
             leg.plant
@@ -753,6 +771,7 @@ fn drive(
         report.foot = gait::foot_world(leg.assembly.calf, leg.ik.foot_shift).unwrap_or(report.foot);
         report.error = gait::distance(report.foot, target);
     }
+    leg.gap = gait::distance(report.foot, leg.plant);
 
     report
 }
@@ -838,6 +857,7 @@ fn arm(creature: usize) -> Option<Walk> {
             stance: true,
             last_a1: 0.0,
             last_a2: 0.0,
+            gap: f32::MAX,
         })
         .collect();
 
@@ -890,6 +910,7 @@ fn take_models(walk: &mut Walk) -> bool {
         leg.from = plant;
         leg.to = plant;
         leg.stance = true;
+        leg.gap = f32::MAX;
         leg.last_a1 = gait::body_angle(leg.assembly.thigh).unwrap_or(0.0);
         leg.last_a2 = gait::body_angle(leg.assembly.calf).unwrap_or(0.0);
         leg.rest_a1 = leg.last_a1;
@@ -1152,7 +1173,7 @@ fn log_setup(walk: &Walk, settings: &config::Gait) {
     log::info!(
         "hf_walkers: trot armed on {:#x}: {active}, stride {:.1}, period {:.1} s, duty {:.2}, \
          lift {:.1}, stance grip {} (gap {:.1}), pin {}, steps lead/trail {:+.2}/{:+.2} of stride, \
-         stance pull {:.1}, keys {}/{} (vk {}/{})",
+         stance pull {:.1} + lift {:.2} of reach, keys {}/{} (vk {}/{})",
         walk.creature,
         settings.stride,
         settings.period,
@@ -1164,6 +1185,7 @@ fn log_setup(walk: &Walk, settings: &config::Gait) {
         settings.leading_step,
         settings.trailing_step,
         settings.stance_pull,
+        settings.stance_lift,
         settings.left_key,
         settings.right_key,
         vk(settings.left_key.trim()),

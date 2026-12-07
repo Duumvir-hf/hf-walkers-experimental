@@ -54,6 +54,7 @@
 //!     "leading_step": 0.5,
 //!     "trailing_step": 0.0,
 //!     "stance_pull": 5.0,
+//!     "stance_lift": 0.2,
 //!     "stance_pin": true,
 //!     "thigh_cone_degrees": 45.0,
 //!     "calf_in_degrees": 90.0,
@@ -312,7 +313,7 @@ impl Default for Config {
             fuel_burn: true,
             battle_engines: Vec::new(),
             spawn_clearance: 10.0,
-            ground_height_offset: 16.0,
+            ground_height_offset: 13.0,
             deploy_gear_on_spawn: true,
             free_leg_limits: true,
             mixed_fleet_warning: "MIXED ALTITUDE FLEET IMMOBILE - PLEASE SPLIT FLEET".to_owned(),
@@ -396,6 +397,13 @@ pub(crate) struct Gait {
     /// the servo pulls the hull forward over it instead. A front leg shortens and pulls, a rear leg
     /// extends and pushes; `0` restores the old foot-at-the-plant stance.
     pub(crate) stance_pull: f32,
+    /// How far a stance target rises above its plant over one stance, as a fraction of the leg's
+    /// reach (`l1 + l2`).
+    ///
+    /// With the foot pinned, raising the target shortens the leg: the calf folds inwards and the
+    /// thigh lifts, and the hull is pulled toward the planted foot. This is the joint-space pull,
+    /// expressed as a foot wish so the overlay still shows where the leg is aiming.
+    pub(crate) stance_lift: f32,
     /// Teleport a planted foot back onto its plant every frame, so the stance servo pulls the hull.
     ///
     /// The velocity freeze alone only damps the creep; the pin is the hard clamp.
@@ -433,6 +441,7 @@ impl Default for Gait {
             leading_step: 0.5,
             trailing_step: 0.0,
             stance_pull: 5.0,
+            stance_lift: 0.2,
             stance_pin: true,
             thigh_cone_degrees: 45.0,
             calf_in_degrees: 90.0,
@@ -735,6 +744,12 @@ impl Config {
                 errors.push(format!(
                     "gait.stance_pull: {} is not usable",
                     self.gait.stance_pull
+                ));
+            }
+            if !self.gait.stance_lift.is_finite() || self.gait.stance_lift < 0.0 {
+                errors.push(format!(
+                    "gait.stance_lift: {} is not usable",
+                    self.gait.stance_lift
                 ));
             }
             for (field, value) in [

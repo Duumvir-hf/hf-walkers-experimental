@@ -164,6 +164,11 @@ fn terrain(foot: Vec2) {
         if b2 == 0 || layer != BRICK_LAYER || stage != BRICK_STAGE {
             return;
         }
+        // The ground bodies are the `lnd_close_01..06` copies (renamed `lnd_brick` in the docs).
+        let oid = crate::mem::oid(body).unwrap_or("");
+        if !(oid.starts_with("lnd_close") || oid == "lnd_brick") {
+            return;
+        }
         if !crate::mem::readable(b2 + B2_POSITION, 0x30) {
             return;
         }
