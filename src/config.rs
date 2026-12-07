@@ -46,7 +46,7 @@
 //!     "lift": 10.0,
 //!     "torque_scale": 4.0,
 //!     "servo_gain": 4.0,
-//!     "servo_speed": 1.0,
+//!     "servo_speed": 2.0,
 //!     "strut_hz": 1.0,
 //!     "stance_grip": true,
 //!     "stance_grip_gap": 2.0,
@@ -54,8 +54,8 @@
 //!     "draw_targets": false,
 //!     "leading_step": 0.5,
 //!     "trailing_step": 0.0,
-//!     "stance_pull": 5.0,
-//!     "stance_lift": 0.2,
+//!     "stance_pull": 13.2,
+//!     "stance_lift": 0.0,
 //!     "stance_pin": true,
 //!     "thigh_cone_degrees": 45.0,
 //!     "calf_in_degrees": 90.0,
@@ -98,9 +98,11 @@
 //!   walking, `stance_grip` freezes a planted foot's b2 velocity so the hull moves over it instead of
 //!   sliding with it (`stance_grip_gap` is how far a foot may be from its plant and still count as
 //!   planted), `leading_step`/`trailing_step` are where the two legs of a group plant (in `stride`
-//!   units ahead of their own hips), `stance_pull` is how far a planted foot's target sits behind
-//!   its plant (the stance servo then pulls the hull over the pinned foot; `0` keeps the old
-//!   foot-at-the-plant stance), `stance_pin` teleports the foot back onto its plant every frame,
+//!   units ahead of their own hips), `stance_pull` is how far a planted foot's target slides behind
+//!   its plant over one stance (the stroke: the hull moves the other way; it scales with the leg and
+//!   `duty * stride` makes one stance advance the hull one stride per cycle), `stance_lift` is an
+//!   optional vertical squat (`0` is the default: raising the wish lowers the hull), `stance_pin`
+//!   teleports the foot back onto its plant every frame,
 //!   `thigh_cone_degrees` is how far a thigh may swing either side of its arming angle,
 //!   `calf_in_degrees`/`calf_out_degrees` are the knee's two halves (a 90/45 pair is the 2:1 cone),
 //!   and `log_interval` is the delay between log lines.
@@ -400,18 +402,23 @@ pub(crate) struct Gait {
     pub(crate) leading_step: f32,
     /// How far the trailing leg of a group plants ahead of its hip, in `stride` units.
     pub(crate) trailing_step: f32,
-    /// How far a leg's stance foot target sits behind its plant, in game units.
+    /// How far a leg's stance foot target slides behind its plant over one stance, in game units.
     ///
-    /// With the foot pinned to the plant the leg cannot reach that target by moving the foot, so
-    /// the servo pulls the hull forward over it instead. A front leg shortens and pulls, a rear leg
-    /// extends and pushes; `0` restores the old foot-at-the-plant stance.
+    /// This is the stroke. With the foot pinned to the plant the leg cannot reach that target by
+    /// moving the foot, so the servo moves the hull instead: a leading foot (ahead of its hip) makes
+    /// the leg shorten and pull the hull forward, a trailing one (behind its hip) makes it extend and
+    /// push it forward. Both directions advance the hull, so the slide is direction-safe. It scales
+    /// with the leg's reach, and the default (`duty * stride`, i.e. half a stride) makes one stance
+    /// advance the hull exactly one stride per cycle. `0` holds the old foot-at-the-plant stance.
     pub(crate) stance_pull: f32,
     /// How far a stance target rises above its plant over one stance, as a fraction of the leg's
     /// reach (`l1 + l2`).
     ///
-    /// With the foot pinned, raising the target shortens the leg: the calf folds inwards and the
-    /// thigh lifts, and the hull is pulled toward the planted foot. This is the joint-space pull,
-    /// expressed as a foot wish so the overlay still shows where the leg is aiming.
+    /// With the foot pinned, raising the target shortens the leg: the calf folds inwards, the thigh
+    /// lifts, and the hull is pulled *toward the planted foot* — forward for a leading foot but
+    /// backward for a trailing one, and always downward. It is a squat, not a stroke: on 2026-12-07 a
+    /// wish raised 4.4 units lowered the hull 12. Kept for rigs that want to load a stance; `0` is
+    /// the default.
     pub(crate) stance_lift: f32,
     /// Teleport a planted foot back onto its plant every frame, so the stance servo pulls the hull.
     ///
@@ -441,7 +448,7 @@ impl Default for Gait {
             torque_scale: 4.0,
             servo_gain: 4.0,
             servo_damping: 0.5,
-            servo_speed: 1.0,
+            servo_speed: 2.0,
             strut_hz: 1.0,
             stance_grip: true,
             stance_grip_gap: 2.0,
@@ -449,8 +456,8 @@ impl Default for Gait {
             draw_targets: false,
             leading_step: 0.5,
             trailing_step: 0.0,
-            stance_pull: 5.0,
-            stance_lift: 0.2,
+            stance_pull: 13.2,
+            stance_lift: 0.0,
             stance_pin: true,
             thigh_cone_degrees: 45.0,
             calf_in_degrees: 90.0,
