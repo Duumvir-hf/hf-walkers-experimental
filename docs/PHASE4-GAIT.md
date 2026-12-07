@@ -905,6 +905,69 @@ New top-level `flat_ground` (default **true**) installs the `hf_wrap` recipe at
 globals in code, so no level file can flatten the ground; `L1 = HILL = 0` leaves the generator's own
 ~±20 wobble, i.e. a straight, level strip, not a pixel-perfect edge. New `src/terrain.rs`, 2 tests.
 
+### The 11:14 play check: the lift lowers the hull, and one leg cannot walk (2026-12-07)
+
+`Modloader\logs\Highfleetcracked_2026-12-07_11-14-01.log` (build `2C1C6E77…`, 877 walker lines,
+5 battles, no `WARN`/panic). Battles 1-2 are the small `FAST_A` rig (reach 24.1), 3-5 the heavy
+`TestProject`/`HEAVY` rig (reach 47.5). `flat ground hooked` and `target overlay hooked` are in the
+log, and `trot front is +x` is inferred correctly. What it measured:
+
+* **Flat ground works.** While a hull drifted 10-90 units the sampled ground under it stayed within
+  0.1-0.2 units (`ground 193.0`, `193.1`, `193.2`), so the generator now makes a level strip. The
+  blue/magenta overlay itself still needs a human eye.
+* **The stance lift lowers the hull.** When the wish rose, the hull sank: battle 1 the target went
+  4.4 up and the hull 12 **down** (hip-foot 19.2 -> 11.8), battle 4 the target 8.45 up and the hull
+  6-7 down. Raising a foot wish shortens the leg, and with the foot pinned the hull has to come
+  down; there is no horizontal component worth speaking of. Second bug: `progress` was the *stance
+  phase*, so a trot that arms in the middle of a stance applied 91 % of the lift in its first frame
+  (battle 1: the target jumped 4.4 in one frame at 0.6 s).
+* **The small rig collapses.** `free_leg_limits` clears the limits of *every* leg at spawn, and the
+  deployed pose stands **on** those limits, so the three idle legs could not hold: the hips ended
+  3-6 units above the terrain (spawn 15.4) and the ship lay on its belly with the active leg
+  cycling in place. `moved` never left 0-0.9.
+* **One pinned leg cannot translate the hull.** Battle 3, no key held: the heavy leg plants and
+  holds (`err 0.29`, `clr 0.1`) for 13 s and the hull still rotates **+11.6 degrees** and drifts
+  **+3.8** before slowly recovering. The stance servo is satisfied; the hull is rocking on three
+  idle legs and one pin.
+* **Pressing A/D does not walk, it topples.** The hull lurches 10-14 u/s (2-3x the 5 u/s the gait
+  asks for), tips 12-30 degrees, and then slides 40-90 units with the leg `passive`. The lurch is
+  the **pin reeling the hull to an unreached plant**: the swing undershoots (battle 4: the foot
+  lands at 1366.3 while the plant is at 1373.8, `err 7.5`), the stance pins a point 7.5 away, and
+  the servo drags the hull to it. `foot_capture` then holds the foot wherever it landed, so `err`
+  grew 7.5 -> 19.9 through that stance instead of recovering.
+* **Why the swing undershoots.** The swing's eased path needs 57-80 deg/s of joint speed and
+  `servo_speed` was 1.0 rad/s, so the leg spent the whole swing at its cap and still arrived short.
+
+Changes in this build (`DC294DE7…`, 122 tests):
+
+* **The stroke is the horizontal slide again.** `stance_pull` (`duty * stride`, `13.2` by default)
+  is how far the foot wish slides behind its plant over one stance; it scales with the leg's reach
+  like the step does. A leading foot then makes the leg shorten and pull, a trailing one makes it
+  extend and push, and both advance the hull — a vertical lift instead pulls toward the foot
+  (forward for a leading leg, backward for a trailing one) and drops the hull.
+  `stance_lift` stays as an optional squat and is `0` by default.
+* **The stroke ramps from contact, not from the stance phase** (`Leg.stroke`), so arming mid-stance
+  can no longer yank the hull.
+* **A stance holds the foot where it actually landed** (`landed_plant`): the planned plant is only
+  used as the plan, so an undershot swing cannot reel the hull. One log line per leg per run when
+  the foot lands more than `stance_grip_gap` short.
+* **`servo_speed` 2.0** so the swing tracks its own target.
+* **Idle legs keep their joint limits** (`battle::set_angle_limit`), restored at arming for every
+  leg the gait does not drive; only driven legs need the freed range.
+* Test config: `active_leg -1` (the single-leg diagnostic has answered its question), `stance_pull
+  5.5` (= `duty * stride` for `stride 10`), `stance_lift 0`, `servo_speed 2.0`.
+
+What the next check must answer:
+
+1. Does the hull advance about 5 u/s (one stride per 2 s cycle) with the tilt staying under a few
+   degrees? `moved` over one full cycle is the number.
+2. Does `err` stay small through the stance (the stroke is 5.5 units, so it starts near 0 and ends
+   near 5.5 by design)?
+3. Which legs log `landed N short` and by how much — that is the servo lag left; raise `servo_gain`
+   or lower `period` if it is more than a couple of units.
+4. Does the hull ever look like it is being *dragged* (velocity > 2x the gait speed) or sliding
+   while `passive`? That would be the idle legs again, or the pin.
+
 ## Damage and failure
 
 Legs are ordinary damageable parts.
