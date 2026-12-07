@@ -1130,6 +1130,45 @@ What the next check must answer:
    follow.
 4. Does the pitch still ramp while walking (~12 degrees in 3.5 s at `pitch_gain 0.30`)?
 
+### The swing lands short and folds the knee; the big rig rolls (2026-12-08, 01:30 log)
+
+`Modloader\logs\Highfleetcracked_2026-12-08_01-30-47.log` (build `D93ECD3A…`). The user: on
+`walkersmall2` the leading leg still "extends too little" — he wants it **nearly straight**, calf 15-45
+degrees from the thigh instead of 75-90; and on `walkersmall2biglegs` pressing A "rolls clockwise
+god-knows-how".
+
+* **The leading leg is folded because the swing does not reach the plant.** `landed 3-6 short` on the
+  small rig and 4-9 on the big one. A 5-unit shortfall on a 24-unit leg is a 0.88 reach, i.e. a ~50
+  degree calf; the log also shows the big rig's leading feet hanging **8-10 units above the ground**
+  (`clr`) in stance, so its leading pair never carried at all.
+* **The big rig then rolls**: level start, `pitch -4 -> 0 -> 12 -> 23 -> 31` degrees between 2 s and
+  5.7 s while `moved` stalls at -20, and it stands down on the 34-degree tip guard. The trailing
+  (front) pair is the only one on the ground, so the hull has nothing at the back and drops into a
+  runaway that the pitch hold at `0.30` cannot stop. The thighs are **not** clipped (`-57 -> -57`) and
+  `reach` is 0.87-0.90, so the cone and the margin are not the limit — the servo is: with
+  `servo_gain 4` / `servo_damping 0.5` the steady-state tracking error is `0.375 x` the joint rate,
+  which is tens of degrees at a swing's speed.
+
+Changes in this build (`792277EC…`, 126 tests):
+
+* **The swing arrives at the plant at 80 % of its time and holds there** (`SWING_ARRIVE`), in both time
+  and space (the lift arc is over too). The last fifth of the swing is the servo's time to extend into
+  the plant, so the foot lands *on* the plan instead of 5-8 short and the knee is as straight as the
+  plant asks for.
+* **`REACH_MARGIN` 0.90 -> 0.95**, so a plant at the plan is genuinely near full extension (0.94 of
+  `l1 + l2` gives a 137-degree knee, i.e. the calf ~43 degrees from the thigh — the top of the user's
+  15-45 band).
+* `leading_step` 1.0 -> **1.15** (small rig: 16 units ahead of the hip, 0.94 reach), `pitch_gain`
+  0.30 -> **0.45** (the big rig rolled at 0.30).
+
+What the next check must answer:
+
+1. Small rig: is the leading leg nearly straight at the plant (the calf 15-45 degrees from the thigh)?
+   If it is still folded, `landed N short` will say how much the swing missed.
+2. Big rig: does it walk without rolling? If the roll starts again, `pitch_gain` is the lever first,
+   then `servo_gain` (the tracking lag).
+3. `moved` per cycle on both rigs.
+
 ## Damage and failure
 
 Legs are ordinary damageable parts.
