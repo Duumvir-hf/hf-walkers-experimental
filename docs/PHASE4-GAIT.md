@@ -840,10 +840,10 @@ may differ from the main one the query returns by 5–10 units, so 16 is a start
 The single sampled point drawn as a horizontal blue line was useless (a horizontal line cannot show a
 slope). The overlay now draws, every battle-HUD frame:
 
-* **blue** — each `lnd_brick`'s collision rectangle near the foot (±500 units): the top edge bright
-  (`0xFF00A0FF`), the rest dim. Read from the body array: `Body+0x178` b2, `+0x1f0 == 0x1f` layer,
-  `+0x8d8 == 0x2a` stage, `+0x218/+0x21c` W/H, b2 `xf.p +0xc` and `sweep.a +0x38`. The fixture is
-  `+-W/2, +-H/2` centred on the body origin, so this *is* the surface the legs collide with.
+* **blue** — each `lnd_brick`'s **own mesh polygon** near the foot (±500 units), i.e. the same
+  outline the editor draws for a selected part: mesh `Body+0x1b8`, vertices `mesh+0x48` (x,y floats),
+  count `mesh+0x50`, every vertex transformed through the body's master chain and the outline closed.
+  If the mesh is unreadable it falls back to the collision rectangle (`+0x218/+0x21c`, b2 transform).
 * **magenta** — the sampled `Landscape_GroundHeightAt` polyline, every 5 units, i.e. what the model
   believes the ground is. The gap between the magenta and blue lines is the ground bug, visible.
 * white/amber/green squares for the IK target, plant and foot, plus the cyan cross.
