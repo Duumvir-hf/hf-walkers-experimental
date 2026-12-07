@@ -1169,7 +1169,46 @@ What the next check must answer:
    then `servo_gain` (the tracking lag).
 3. `moved` per cycle on both rigs.
 
+### The holds were working through airborne feet (2026-12-08, 01:38 log)
+
+`Modloader\logs\Highfleetcracked_2026-12-08_01-38-54.log` (build `792277EC…`). The user: pressing D on
+`walkersmall2` now rolls the ship **counter-clockwise** (A before rolled clockwise), and the front legs
+**bounce, even when idle**; the screenshot shows the ship at ~40 degrees with every leg splayed off the
+ground.
+
+* **The arming frame throws the hull.** At arming the feet hang 2.8 (front) and 8.8 (back) units above
+  their plants — the spawn places the ship `spawn_clearance` above the surface — and the *height and
+  pitch holds* were applied from that first frame. A wish above/below the plant is a **length** command:
+  with the foot in the air it folds or straightens the leg (lifting the foot away from its plant)
+  instead of moving the hull. The log: at 0.5 s the hull is level and the front feet are on their plants;
+  by 0.7 s all four feet are 0.1-1.2 up with `err 6.6`, `rise -1.1`; by 2.0 s `rise +10.7`, `pitch
+  -34.5`, and the trot stands down. The hull was lifted and rolled by its own "corrections".
+* **The first step also started with two feet in the air.** The key arrives at 1.1 s while the back
+  feet are still 1-5 units up, so the stroke drove the hull on the front pair alone, which is the roll
+  direction being reported. Every later battle then armed with the hull already tilted (plants
+  `15-18 above the ground`, two legs `passive`), so the whole session cascaded.
+
+Changes in this build (`7111CF5C…`, 126 tests):
+
+* **The height/pitch hold only acts through a foot that is on its plant** (`engaged`, i.e. within
+  `stance_grip_gap`). Before that the leg's only job is to reach the plant.
+* **The cycle and the stroke wait for every foot** (`Walk::ready`): the clock does not advance until
+  each driven leg is within `stance_grip_gap` of its plant (or is idle/passive), and one log line
+  `trot walking: every foot is on its plant` marks the moment. A step can no longer start with half the
+  hull unsupported.
+
+What the next check must answer:
+
+1. First fight: does the ship settle (all four feet down, `trot walking: every foot is on its plant`)
+   before it moves, and does it stay level while settling?
+2. Pressing D (and A): does it still roll, and in which direction? If it rolls *while walking*, the
+   remaining lever is `pitch_gain` (0.45) and then `servo_gain`/`servo_damping`; if it rolls *before*
+   walking, the log will now name the state (`waiting` vs `walking`).
+3. Is the front-leg bounce gone once the holds only act on planted feet?
+
 ## Damage and failure
+
+
 
 Legs are ordinary damageable parts.
 A destroyed thigh/calf breaks its chain; the controller drops that chain and keeps the rest walking,
