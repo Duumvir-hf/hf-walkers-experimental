@@ -97,6 +97,8 @@ struct Walk {
     /// Time since arming, before the models are taken.
     settle: f32,
     armed: bool,
+    /// Every foot has reached its plant at least once; the cycle and the stroke wait for this.
+    ready: bool,
     elapsed: f32,
     last_log: f32,
     hull_start: Vec2,
@@ -254,7 +256,10 @@ pub(crate) fn tick(config: &'static config::Config, dt: f32) {
     }
 
     let running = held.is_some() || walk.stopping;
-    if running {
+    // The cycle waits for the feet. Right after arming they hang a few units above their plants
+    // (`spawn_clearance`), and a step that starts then drags the hull while half of it has no support:
+    // 2026-12-08, the first battle rolled -35 degrees and rose 10.7 units in 1.5 s that way.
+    if running && walk.ready {
         walk.clock += dt / settings.period.max(1e-3);
         if walk.clock >= 1.0 {
             walk.clock -= 1.0;
@@ -287,7 +292,7 @@ pub(crate) fn tick(config: &'static config::Config, dt: f32) {
         hull_x: hull.map_or(walk.hull_start.x, |point| point.x),
     };
     // The stroke only runs while the cycle does: a trot that stands still must not drive the hull.
-    let advance = if running { dt } else { 0.0 };
+    let advance = if running && walk.ready { dt } else { 0.0 };
 
     let mut report: Vec<Report> = Vec::with_capacity(walk.legs.len());
     for (index, leg) in walk.legs.iter_mut().enumerate() {
@@ -331,6 +336,18 @@ pub(crate) fn tick(config: &'static config::Config, dt: f32) {
         }
     }
     *MARKERS_AT.lock().unwrap_or_else(|error| error.into_inner()) = mem::game_clock();
+
+    // Latch the walk once every foot is down (or cannot be: an idle or passive leg). Until then the
+    // cycle and the stroke stay frozen and the legs only reach for their plants.
+    if !walk.ready {
+        walk.ready = report
+            .iter()
+            .zip(walk.legs.iter())
+            .all(|(entry, leg)| entry.idle || entry.passive || leg.gap <= settings.stance_grip_gap);
+        if walk.ready {
+            log::info!("hf_walkers: trot walking: every foot is on its plant");
+        }
+    }
 
     if walk.elapsed >= walk.last_log + settings.log_interval {
         log_frame(walk, &report, held);
@@ -748,9 +765,20 @@ fn drive(
                 0.0
             };
             let lift = settings.stance_lift * reach * progress;
+            // The holds only work through a foot that is **on** the ground. A wish above or below the
+            // plant is a length command: with the foot in the air it only folds or straightens the leg
+            // (lifting the foot away from its plant) instead of moving the hull, and the arming frame
+            // has every foot a few units up while it settles — 2026-12-08, first battle: the holds
+            // "corrected" a level hull, all four feet ended 1-5 units up, the hull rose 10.7 and
+            // rolled -35 degrees in 1.5 s.
+            let correction = if engaged {
+                stance_correction(settings, balance, hull_delta, hip_now.x)
+            } else {
+                0.0
+            };
             Vec2 {
                 x: leg.plant.x - direction * leg.slide,
-                y: leg.plant.y - lift - stance_correction(settings, balance, hull_delta, hip_now.x),
+                y: leg.plant.y - lift - correction,
             }
         } else {
             leg.slide = 0.0;
@@ -1026,6 +1054,7 @@ fn arm(creature: usize, settings: &config::Gait) -> Option<Walk> {
         stopping: false,
         settle: 0.0,
         armed: false,
+        ready: false,
         elapsed: 0.0,
         last_log: 0.0,
         hull_start: Vec2 { x: 0.0, y: 0.0 },
