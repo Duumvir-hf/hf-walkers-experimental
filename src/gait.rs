@@ -1066,6 +1066,10 @@ pub(crate) fn foot_at(ik: Ik, hip: Vec2, a1: f32, a2: f32) -> Vec2 {
     offset(knee, polar(ik.l2, a2 + ik.phi0))
 }
 
+/// The most of `l1 + l2` the IK will aim at: the knee stays about 28 degrees off straight, so a freed
+/// joint cannot be driven past straight (which inverts the knee).
+const KNEE_EXTEND: f32 = 0.97;
+
 /// Solves the two-link leg for a foot target.
 ///
 /// `theta0` is the knee pin's direction relative to the thigh's angle and `phi0` the foot point's
@@ -1087,9 +1091,14 @@ pub(crate) fn solve_ik(
         return None;
     }
 
-    // Keep the target off the two singularities (fully folded / fully stretched).
+    // Keep the target off the two singularities (fully folded / fully stretched). The stretched end
+    // is the dangerous one: at `d = l1 + l2` the calf's direction is ill-conditioned, so the solver
+    // returns a knee angle that is straight or past straight, and a freed joint then follows it —
+    // 2026-12-08: the height/pitch hold pushed the legs to full extension and they "broke" (the knee
+    // inverting). `KNEE_EXTEND` keeps the knee at ~28 degrees off straight at worst, which is still the
+    // "nearly straight" look a long leading plant wants.
     let shortest = (l1 - l2).abs() + 1e-3;
-    let longest = (l1 + l2 - 1e-3).max(shortest + 1e-3);
+    let longest = (KNEE_EXTEND * (l1 + l2)).max(shortest + 1e-3);
     let d = raw.clamp(shortest, longest);
     let reach = Vec2 {
         x: hip.x + dx / raw * d,
@@ -1658,7 +1667,7 @@ mod tests {
     }
 
     #[test]
-    fn an_unreachable_target_is_clamped_to_the_legs_length() {
+    fn an_unreachable_target_stops_short_of_a_straight_knee() {
         let hip = Vec2 { x: 0.0, y: 0.0 };
         let far = Vec2 { x: 100.0, y: 0.0 };
         let (a1, a2) = solve_ik(hip, far, 10.0, 10.0, 0.0, 0.0, 0.0).unwrap();
@@ -1666,8 +1675,18 @@ mod tests {
         let knee = offset(hip, polar(10.0, a1));
         let foot = offset(knee, polar(10.0, a2));
         let reach = distance(foot, hip);
-        assert!(reach <= 20.0 && reach > 19.9, "{reach}");
+        // Never a straight (or past-straight) knee: the solver would be at its singularity there and a
+        // freed joint inverts.
+        assert!(reach <= KNEE_EXTEND * 20.0 + 1e-3, "{reach}");
+        assert!(
+            reach > 0.95 * 20.0,
+            "still near the leg's own length, {reach}"
+        );
         assert!(foot.x > 0.0 && foot.y.abs() < 0.1, "{foot:?}");
+
+        // The knee's interior angle is well off 180 degrees.
+        let interior = (a2 - a1).abs();
+        assert!(interior > 0.2, "knee {interior} rad off straight");
     }
 
     #[test]
