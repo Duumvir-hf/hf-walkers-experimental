@@ -661,7 +661,14 @@ fn drive(
         } else {
             1.0
         };
-        let x = hip.x + direction * settings.stride * step * scale;
+        // The plant must be aimed past the hip's *current* place: a swing takes `1 - duty` of the
+        // cycle and the hull moves one stride per cycle, so by the time the foot lands the hip has
+        // carried it that much further. Without this the foot lands at (or behind) the hip, the leg
+        // has no forward reach, and the stroke pushes the hull up instead of forward (2026-12-08:
+        // every leg landed 5 units short, i.e. under the hip, and the hull walked 3.5 u/s of the 5
+        // the config asks for).
+        let lead = (step + 1.0 - duty).max(0.0);
+        let x = hip.x + direction * settings.stride * lead * scale;
         let ground = gait::ground_under(x);
         let want = Vec2 {
             x,
