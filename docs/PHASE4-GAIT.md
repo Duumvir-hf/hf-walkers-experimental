@@ -870,6 +870,26 @@ The user's axis vocabulary: **left/right is X** (the walking axis), **far/close 
 copies); the code's designation labels still say FRONT/BACK for X and RIGHT/LEFT for Z, and the
 stored values are unchanged.
 
+### The stance shortens the leg; distances scale with the leg (2026-12-07, evening)
+
+The user's "holding A, the white square moves under the hull" was the old stance pull: the foot wish
+slid *backwards* over the stance. Replaced with the mechanism he described:
+
+* **The wish stays at the far plant and rises.** Once the foot has reached the plant
+  (`leg.gap <= stance_grip_gap`), the foot target rises by `stance_lift x (l1 + l2) x progress`
+  (default 0.2 of the reach). With the foot pinned, that shortens the leg: the **calf folds inwards
+  and the thigh lifts**, and the hull is pulled toward the planted foot. Before contact the wish
+  stays on the plant, so the swing is not chased upwards.
+* `stance_pull` (the old horizontal backward slide) is kept but set to `0` — it is still available
+  as a horizontal component if a rig wants it.
+* **Distances scale with the leg**: the swing plant is `stride x step x (reach / 24)` (clamped
+  0.5..3), and the stance lift is a fraction of the reach. The huge and small rigs now plant
+  comparably far instead of using the same absolute 10 units.
+* The terrain overlay only draws bodies whose oid starts with `lnd_close` (the ground copies; the
+  user reports the battle ground's oid is `lnd_close_01..06`) or is `lnd_brick`, on top of the
+  layer/stage filter, so stray mid-air rectangles should be gone.
+* `ground_height_offset` lowered to **13** (the magenta sampled line was slightly above the bricks).
+
 ## Damage and failure
 
 Legs are ordinary damageable parts.
