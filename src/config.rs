@@ -57,6 +57,8 @@
 //!     "stance_pull": 13.2,
 //!     "stance_lift": 0.0,
 //!     "stance_pin": true,
+//!     "height_gain": 0.6,
+//!     "pitch_gain": 0.30,
 //!     "thigh_cone_degrees": 45.0,
 //!     "calf_in_degrees": 90.0,
 //!     "calf_out_degrees": 45.0,
@@ -424,6 +426,20 @@ pub(crate) struct Gait {
     ///
     /// The velocity freeze alone only damps the creep; the pin is the hard clamp.
     pub(crate) stance_pin: bool,
+    /// How strongly a stance leg's target rises when the hull has dropped below its arming height.
+    ///
+    /// In game units of target height per unit of hull height error. The stroke drags the hull up as
+    /// the targets slide away from their hips (2026-12-08: 7.6 units in the first walking second), and
+    /// a leg that is asked to reach further down pulls the hull back onto its feet. `0` turns the
+    /// height hold off.
+    pub(crate) height_gain: f32,
+    /// How strongly a stance leg's target moves to cancel the hull's pitch, in game units of target
+    /// height per radian per unit of the hip's distance from the hull's centre.
+    ///
+    /// The stroke's drive force sits at the feet, below the hull's centre, so the hull rears up at the
+    /// leading end (2026-12-08: 23 degrees in two seconds) and the trailing legs lose the ground. The
+    /// term pushes the low end up and pulls the high end down through the legs. `0` turns it off.
+    pub(crate) pitch_gain: f32,
     /// How far the thigh may swing either side of its arming angle, in degrees (the movement cone).
     pub(crate) thigh_cone_degrees: f32,
     /// How far the knee may fold inwards from its arming angle, in degrees (the 2 in the 2:1 cone).
@@ -459,6 +475,8 @@ impl Default for Gait {
             stance_pull: 13.2,
             stance_lift: 0.0,
             stance_pin: true,
+            height_gain: 0.6,
+            pitch_gain: 0.30,
             thigh_cone_degrees: 45.0,
             calf_in_degrees: 90.0,
             calf_out_degrees: 45.0,
@@ -767,6 +785,14 @@ impl Config {
                     "gait.stance_lift: {} is not usable",
                     self.gait.stance_lift
                 ));
+            }
+            for (field, value) in [
+                ("height_gain", self.gait.height_gain),
+                ("pitch_gain", self.gait.pitch_gain),
+            ] {
+                if !value.is_finite() || value < 0.0 {
+                    errors.push(format!("gait.{field}: {value} is not usable"));
+                }
             }
             for (field, value) in [
                 ("thigh_cone_degrees", self.gait.thigh_cone_degrees),

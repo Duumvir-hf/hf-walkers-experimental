@@ -67,11 +67,12 @@ struct Leg {
     last_a2: f32,
     /// Last frame's distance from the foot to its plant (gates the stance lift).
     gap: f32,
-    /// The stance stroke's progress, `0..1`, counted from the frame the foot reached its plant.
+    /// The stance stroke's slide so far this stance, in game units behind the plant.
     ///
-    /// It must not be the stance phase: a trot that arms in the middle of a stance would otherwise
-    /// apply most of the stroke in its first frame and drag the hull into the ground.
-    stroke: f32,
+    /// It advances at `stance_pull` per stance, and only while the cycle clock runs: a trot that is
+    /// standing still must not drive the hull, and a stroke counted from the stance phase would
+    /// apply most of itself in the first frame after arming mid-stance.
+    slide: f32,
     /// A missed plant was already reported for this run.
     short_logged: bool,
 }
@@ -96,6 +97,9 @@ struct Walk {
     elapsed: f32,
     last_log: f32,
     hull_start: Vec2,
+    /// The terrain height under the hull when the trot armed: the height hold keeps the hull's gap
+    /// above the ground, not its absolute altitude, so a slope is followed instead of fought.
+    hull_ground: f32,
     /// The hull's own angle when the trot armed, for the tip guard.
     angle_start: f32,
 }
@@ -263,6 +267,24 @@ pub(crate) fn tick(config: &'static config::Config, dt: f32) {
     let hull_delta =
         hull_angle(walk.creature).map_or(0.0, |angle| gait::wrap_angle(angle - walk.angle_start));
 
+    // The hull's height and x since arming, for the stance legs' height/pitch hold. Both are measured
+    // from the arming pose, so the terrain's own tilt is what the hull keeps; the height is the gap
+    // above the ground under the hull, so a slope is followed rather than fought.
+    let hull = crate::battle::creature_world_point(walk.creature);
+    let balance = Balance {
+        rise: hull.map_or(0.0, |point| {
+            let ground = gait::ground_under(point.x);
+            if ground.is_finite() && walk.hull_ground.is_finite() {
+                (walk.hull_ground - walk.hull_start.y) - (ground - point.y)
+            } else {
+                walk.hull_start.y - point.y
+            }
+        }),
+        hull_x: hull.map_or(walk.hull_start.x, |point| point.x),
+    };
+    // The stroke only runs while the cycle does: a trot that stands still must not drive the hull.
+    let advance = if running { dt } else { 0.0 };
+
     let mut report: Vec<Report> = Vec::with_capacity(walk.legs.len());
     for (index, leg) in walk.legs.iter_mut().enumerate() {
         if is_active(index, settings) {
@@ -271,6 +293,8 @@ pub(crate) fn tick(config: &'static config::Config, dt: f32) {
                 walk.direction,
                 walk.forward,
                 hull_delta,
+                balance,
+                advance,
                 leg,
                 settings,
                 dt,
@@ -470,6 +494,35 @@ fn diagonal_offset(group: usize, leg: usize) -> f32 {
     }
 }
 
+/// The hull's own error from the pose it armed in, which the stance legs correct through their
+/// targets. Both numbers are zero at arming, so the hull keeps the terrain's tilt: only the drift the
+/// gait itself adds is cancelled.
+#[derive(Clone, Copy, Debug, Default)]
+struct Balance {
+    /// How far the hull has risen above its arming height, in game units (`+` = higher).
+    rise: f32,
+    /// The hull's own x, so a leg knows which end of the body it stands on.
+    hull_x: f32,
+}
+
+/// How far a stance leg's foot wish moves to hold the hull's height and pitch.
+///
+/// The stroke drives the hull by pulling at the feet, below the hull's centre: it drags the hull up as
+/// the targets slide away from their hips (2026-12-08: `+7.6` units in the first walking second) and
+/// rears it up at the leading end (`+23` degrees in two) until the trailing legs lose the ground. Both
+/// errors are corrected with the only lever a stance leg has — where it wants its foot:
+///
+/// * a wish **below** the plant shortens the leg, so the hull is pulled back down onto its feet;
+/// * a wish **above** the plant lengthens it, so that end of the hull is pushed up.
+///
+/// The pitch term scales with the hip's distance from the hull's centre, so the two ends correct in
+/// opposite directions and the correction is a pure couple. A positive `pitch` tips the hull's `+x`
+/// end down, so the `+x` leg (the low one) gets a wish below its plant, which lengthens it and pushes
+/// that end back up.
+fn stance_correction(settings: &config::Gait, balance: Balance, pitch: f32, hip_x: f32) -> f32 {
+    settings.height_gain * balance.rise - settings.pitch_gain * pitch * (hip_x - balance.hull_x)
+}
+
 /// Where a stance that has just begun must hold its foot.
 ///
 /// The servo can lag the swing's fast half, so the foot often lands short of the planned point.
@@ -571,6 +624,9 @@ fn drive(
     direction: f32,
     forward: f32,
     hull_delta: f32,
+    balance: Balance,
+    // How much of the cycle this frame advanced, in seconds (`0` while the trot stands still).
+    advance: f32,
     leg: &mut Leg,
     settings: &config::Gait,
     dt: f32,
@@ -643,47 +699,53 @@ fn drive(
     let passive = passive_reason.is_some();
 
     let target = if stance {
-        // The stance holds the far plant and **slides its target backwards** over the stance. With
-        // the foot pinned, the leg cannot follow, so the hull is what moves: a leading foot (ahead of
-        // its hip) makes the leg shorten and pulls the hull forward, a trailing one (behind its hip)
-        // makes it extend and pushes it forward. A *vertical* lift instead moves the hull toward the
-        // planted foot, i.e. forward for a leading leg and backward for a trailing one, and drops it
-        // into the ground (2026-12-07: the wish rose 4.4 and the hull sank 12).
+        // The stance holds the far plant and **slides its target backwards** at the gait's own speed.
+        // With the foot pinned, the leg cannot follow, so the hull is what moves: a leading foot
+        // (ahead of its hip) makes the leg shorten and pulls the hull forward, a trailing one (behind
+        // its hip) makes it extend and pushes it forward. A *vertical* lift instead moves the hull
+        // toward the planted foot, i.e. forward for a leading leg and backward for a trailing one, and
+        // drops it into the ground (2026-12-07: the wish rose 4.4 and the hull sank 12).
         //
-        // The stroke is counted from the frame the foot reaches the plant, not from the stance phase:
-        // a trot that arms mid-stance would otherwise apply most of its stroke in one frame.
-        //
-        // Both distances scale with the leg, so the huge and the small rigs take comparable steps.
+        // The slide is a *rate*, counted only while the cycle clock runs, and it resets when the leg
+        // lifts. A distance counted from the stance phase ran while the trot was standing still and
+        // applied most of itself in one frame after arming mid-stance (2026-12-08: the hull was
+        // dragged 5 units and rolled 34 degrees with no key held).
         if planted {
             let engaged = leg.gap <= settings.stance_grip_gap;
-            if engaged {
-                let seconds = (duty * settings.period).max(1e-3);
-                leg.stroke = (leg.stroke + dt / seconds).min(1.0);
-            } else {
-                leg.stroke = 0.0;
-            }
-
             let reach = leg.ik.l1 + leg.ik.l2;
             let scale = if reach > 1.0 {
                 (reach / REFERENCE_REACH).clamp(0.5, 3.0)
             } else {
                 1.0
             };
-            let pull = settings.stance_pull * scale * leg.stroke;
-            let lift = settings.stance_lift * reach * leg.stroke;
+            if engaged {
+                let stance_seconds = (duty * settings.period).max(1e-3);
+                let span = settings.stance_pull * scale;
+                leg.slide = (leg.slide + span / stance_seconds * advance).min(span);
+            } else {
+                leg.slide = 0.0;
+            }
+
+            let span = settings.stance_pull * scale;
+            let progress = if span > 1e-3 {
+                (leg.slide / span).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let lift = settings.stance_lift * reach * progress;
             Vec2 {
-                x: leg.plant.x - direction * pull,
-                y: leg.plant.y - lift,
+                x: leg.plant.x - direction * leg.slide,
+                y: leg.plant.y - lift - stance_correction(settings, balance, hull_delta, hip_now.x),
             }
         } else {
-            leg.stroke = 0.0;
+            leg.slide = 0.0;
             leg.plant
         }
     } else {
         // Eased in time as well as in space, so the foot leaves and meets the ground with no
         // vertical speed; a linear swing slams the foot down at the plant and that impulse tips
         // the hull.
-        leg.stroke = 0.0;
+        leg.slide = 0.0;
         let eased = smooth(swing_progress(phase, duty));
         let mut point = gait::lerp(leg.from, leg.to, eased);
         point.y -= settings.lift * (PI * eased).sin();
@@ -928,7 +990,7 @@ fn arm(creature: usize, settings: &config::Gait) -> Option<Walk> {
             last_a1: 0.0,
             last_a2: 0.0,
             gap: f32::MAX,
-            stroke: 0.0,
+            slide: 0.0,
             short_logged: false,
         })
         .collect();
@@ -945,6 +1007,7 @@ fn arm(creature: usize, settings: &config::Gait) -> Option<Walk> {
         elapsed: 0.0,
         last_log: 0.0,
         hull_start: Vec2 { x: 0.0, y: 0.0 },
+        hull_ground: f32::NAN,
         angle_start: 0.0,
     })
 }
@@ -959,6 +1022,7 @@ fn take_models(walk: &mut Walk) -> bool {
         x: hull.x,
         y: hull.y,
     };
+    walk.hull_ground = gait::ground_under(hull.x);
     walk.angle_start = hull_angle(walk.creature).unwrap_or(0.0);
 
     let mut seen = Vec::new();
@@ -1162,6 +1226,12 @@ fn log_frame(walk: &Walk, report: &[Report], held: Option<f32>) {
     let (hull_x, hull_y) = hull.map_or((f32::NAN, f32::NAN), |point| (point.x, point.y));
     let ground = crate::gait::ground_under(hull_x);
     let moved = hull_x - walk.hull_start.x;
+    // The same number the stance hold uses: the hull's gap above the ground, against the arming one.
+    let rise = if ground.is_finite() && walk.hull_ground.is_finite() {
+        (walk.hull_ground - walk.hull_start.y) - (ground - hull_y)
+    } else {
+        walk.hull_start.y - hull_y
+    };
     // SAFETY: the caller proved the creature readable; `root_part` returns its frame.
     let frame = unsafe { crate::battle::root_part(walk.creature) };
     let velocity = if frame == 0 {
@@ -1169,7 +1239,9 @@ fn log_frame(walk: &Walk, report: &[Report], held: Option<f32>) {
     } else {
         gait::body_velocity(frame).unwrap_or_default()
     };
-    let hull_angle = hull_angle(walk.creature).unwrap_or(f32::NAN).to_degrees();
+    let angle = hull_angle(walk.creature).unwrap_or(f32::NAN);
+    let hull_angle = angle.to_degrees();
+    let pitch = gait::wrap_angle(angle - walk.angle_start).to_degrees();
     let state = if held.is_some() {
         "walking"
     } else if walk.stopping {
@@ -1226,9 +1298,9 @@ fn log_frame(walk: &Walk, report: &[Report], held: Option<f32>) {
         ));
     }
     line.push_str(&format!(
-        " | hull ({hull_x:.1}, {hull_y:.1}) v ({:.1}, {:.1}) angle {hull_angle:.1} ground \
-         {ground:.1} moved {moved:.1}",
-        velocity.x, velocity.y
+        " | hull ({hull_x:.1}, {hull_y:.1}) v ({:.1}, {:.1}) angle {hull_angle:.1} pitch \
+         {pitch:.1} rise {:.1} ground {ground:.1} moved {moved:.1}",
+        velocity.x, velocity.y, rise,
     ));
 
     log::info!("{line}");
@@ -1292,6 +1364,33 @@ fn complaint(message: &'static str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_stance_hold_lowers_a_risen_hull_and_pushes_the_low_end_up() {
+        let settings = config::Gait {
+            height_gain: 1.0,
+            pitch_gain: 1.0,
+            ..Default::default()
+        };
+
+        // A hull four units above its arming height: every leg wants its wish above the plant, which
+        // pulls the hull back down (`correction > 0` moves the wish up).
+        let risen = Balance {
+            rise: 4.0,
+            hull_x: 0.0,
+        };
+        assert!((stance_correction(&settings, risen, 0.0, 10.0) - 4.0).abs() < 1e-5);
+        assert!((stance_correction(&settings, risen, 0.0, -10.0) - 4.0).abs() < 1e-5);
+
+        // A positive pitch tips the +x end down, so that leg's wish goes below the plant and pushes it
+        // back up, while the -x leg is pulled down.
+        let level = Balance::default();
+        assert!(stance_correction(&settings, level, 0.5, 10.0) < 0.0);
+        assert!(stance_correction(&settings, level, 0.5, -10.0) > 0.0);
+
+        // At the arming attitude there is nothing to correct, and the terrain's tilt is the zero.
+        assert_eq!(stance_correction(&settings, level, 0.0, 10.0), 0.0);
+    }
 
     #[test]
     fn the_two_legs_are_half_a_cycle_apart() {
