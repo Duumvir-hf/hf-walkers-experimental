@@ -793,6 +793,30 @@ What the overlay and the next log have to settle: whether the foot the game draw
 `foot` is (then `clr 8` is true and the leg cannot reach), or the model's foot point is simply above
 the visible calf tip (then the capture radius is measured against the wrong point).
 
+### The foot point was wrong at any angle but 0/90 (2026-12-07)
+
+The user reported the calf tip only **sometimes** lining up with the green square. Cause:
+`Frame_GetOrientedSize` (`0x140045700`) is not an oriented AABB — it reads the part's mesh box
+(`Body +0x218/+0x21c` W/H) and only **swaps** W/H when the angle is within 0.1 rad of 90 degrees mod
+pi. The old `foot_point` added half of that to the body centre, so at any other calf angle it returned
+a point that was not the calf's lowest point at all; the green square drifted, and the IK, the pin and
+`clr` all used that drifting point.
+
+Fix: the foot is the **middle of the calf's distal edge**, taken from the part's own mesh box
+(`Body +0x210/+0x214` centre, `+0x218/+0x21c` size — written by `Body_ComputeMeshBounds 0x140054720`
+for every part) and the knee pin (`Joint.shiftB` of the knee): the two bbox corners farthest from the
+knee, averaged. It is stored as `Ik.foot_shift` (calf-local) and the live foot, the IK target and
+`pin_foot` all use it, so the point is the same at every calf angle. `src/overlay.rs`'s green square
+is that point.
+
+The user's rig is now `Objects/Designs/Test/TestProject.seria`: 8 leg parts, all
+`MDL_LEG_WALKER_HEAVY`, on **two hips** (x ≈ ±28.6) with a duplicate twin each (thigh at ±90 body
+angle, calf at ±33); i.e. two huge legs drawn twice, not four legs.
+
+Still open on that rig: the thigh reaches 90 degrees down and past it. That is the IK unfolding the
+deployed pose toward a plant 20+ units below the hip; whether it is *necessary* or a wrong IK branch
+shows in the 0.1 s `aim`/`a1` columns now that the foot point is the real tip.
+
 ## Damage and failure
 
 Legs are ordinary damageable parts.
