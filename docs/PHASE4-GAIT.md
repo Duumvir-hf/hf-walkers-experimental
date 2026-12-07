@@ -817,6 +817,24 @@ Still open on that rig: the thigh reaches 90 degrees down and past it. That is t
 deployed pose toward a plant 20+ units below the hip; whether it is *necessary* or a wrong IK branch
 shows in the 0.1 s `aim`/`a1` columns now that the foot point is the real tip.
 
+### The sampled ground is not the walkable ground (2026-12-07)
+
+The user's cyan cross sat far below the visible ground. Cause, from `battle-terrain.md` §8 (the
+`lnd_brick` row): `Landscape_GroundHeightAt` returns the generator's **polyline**, but the collision
+bricks are rectangles centred on it — the origin is the chord midpoint **+6.43** and the rectangle is
+`H` tall (H = 40.4..50.2), so a flat brick's **top face is `H/2 - 6.43` = 13.7..18.7 game units above
+the chord**. Every consumer of the raw sample (spawn placement, first plant, swing plant, `planted`,
+`foot_capture`, `on_ground`, the log's `clr`) was therefore 14–19 units inside the terrain.
+
+Fix: top-level `ground_height_offset` (default **16.0**) is subtracted from the sample in
+`gait::ground_under` and in the battle spawn's `place_on_ground`. The overlay now draws the corrected
+height as a **blue line** (40 units either side, plus a drop from the foot to it) so the offset can be
+calibrated against the visible ground; the cyan cross stays at the same point.
+
+Caveat: the exact offset is per-brick (`H` varies) and the layer-7 polyline the bricks are built from
+may differ from the main one the query returns by 5–10 units, so 16 is a starting value. Tune
+`ground_height_offset` until the blue line sits on the drawn surface.
+
 ## Damage and failure
 
 Legs are ordinary damageable parts.
