@@ -498,11 +498,7 @@ fn landed_plant(leg: &mut Leg, settings: &config::Gait) -> Vec2 {
     let ground = gait::ground_under(foot.x);
     Vec2 {
         x: foot.x,
-        y: if ground.is_finite() {
-            ground
-        } else {
-            leg.to.y
-        },
+        y: if ground.is_finite() { ground } else { leg.to.y },
     }
 }
 
