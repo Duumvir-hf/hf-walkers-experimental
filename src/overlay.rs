@@ -1,12 +1,15 @@
 //! Debug overlay: the trot's wish position, its plant and the live foot, drawn as small squares.
 //!
-//! Three squares per driven leg, in the battle world:
+//! Four markers per driven leg, in the battle world:
 //!
 //! * **white** — the IK target (the wish position the foot is being driven to);
 //! * **amber** — the plant the stance holds the foot on (the world point the pull works against);
 //! * **green** — where the foot point actually is;
-//! * **cyan cross** — the terrain point under the foot (the contact the clamp uses);
-//! * **blue line** — the presumed ground at that height, with a drop from the foot to it.
+//! * **cyan cross** — the walkable surface under the foot (the contact the clamp uses).
+//!
+//! Plus the ground itself: every terrain brick near the foot is drawn as its own outline, with the
+//! walkable top edge highlighted. That is the same brick set `gait::ground_under` reads, so the blue
+//! line and the cyan cross must agree.
 //!
 //! # The hook
 //!
@@ -54,8 +57,6 @@ const GROUND_COLOUR: u32 = 0xFF00_E5FF;
 const TERRAIN_TOP_COLOUR: u32 = 0xFF00_A0FF;
 /// The rest of each brick's rectangle, dim blue.
 const TERRAIN_BODY_COLOUR: u32 = 0x6600_A0FF;
-/// The sampled `Landscape_GroundHeightAt` polyline (what the model uses), magenta.
-const SAMPLE_COLOUR: u32 = 0xFFFF_40FF;
 
 /// Half the side of a marker square, in game units (the leg is about 24 units long).
 const HALF: f32 = 2.0;
@@ -63,8 +64,6 @@ const HALF: f32 = 2.0;
 const CROSS: f32 = 3.0;
 /// How far either side of the foot the terrain is drawn, in game units.
 const TERRAIN_RANGE: f32 = 500.0;
-/// Step of the sampled model-ground polyline, in game units.
-const SAMPLE_STEP: f32 = 5.0;
 
 /// `Body` fields of a ground brick (`lnd_brick`).
 const BODY_LAYER: usize = 0x1f0;
@@ -123,29 +122,15 @@ fn draw() {
     }
 }
 
-/// The actual ground: every terrain brick near the foot, as its collision rectangle with the top
-/// edge highlighted, plus the sampled model polyline (magenta) for comparison.
+/// The actual ground: every terrain brick near the foot, as its own outline (the collision rectangle
+/// with the walkable top edge highlighted). This *is* the surface the legs clamp to
+/// (`gait::ground_under` reads the same bricks), so the cyan cross sits on the blue lines.
 fn terrain(foot: Vec2) {
     if !foot.x.is_finite() {
         return;
     }
     let left = foot.x - TERRAIN_RANGE;
     let right = foot.x + TERRAIN_RANGE;
-
-    // The sampled model ground: one segment per `SAMPLE_STEP` units.
-    let mut previous: Option<Vec2> = None;
-    let mut x = left;
-    while x <= right {
-        let y = crate::gait::ground_under(x);
-        let point = Vec2 { x, y };
-        if let Some(last) = previous {
-            if last.y.is_finite() && y.is_finite() {
-                line(last, point, SAMPLE_COLOUR);
-            }
-        }
-        previous = Some(point);
-        x += SAMPLE_STEP;
-    }
 
     // The collision bricks: static bodies with the ground layer mask and the brick stage.
     crate::battle::for_each_body(|body| {

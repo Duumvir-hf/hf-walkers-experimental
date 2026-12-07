@@ -126,6 +126,8 @@
 //!   stock grounded behaviour, where a fleet that is not climbing burns nothing.
 //! * `battle_engines` lists engine parts the walker test ignores, so a walker may carry them.
 //! * `spawn_clearance` is how far above the surface a walker is placed when it spawns in a battle.
+//! * `ground_height_offset` is the fallback correction for the sampled landscape polyline; the ground
+//!   itself is read from the terrain bricks' own top faces, so it only matters where no brick is near.
 //! * `deploy_gear_on_spawn` makes that spawn put the legs down instead of folding them; `false`
 //!   keeps vanilla's airborne spawn with folded gear.
 //! * `free_leg_limits` clears the angular limit of every walker leg's hip and knee when the ship
@@ -269,12 +271,14 @@ pub(crate) struct Config {
     /// the hook runs at `generateCityLandscape`'s entry. About +-20 of the generator's own wobble
     /// remains, not a pixel-perfect edge.
     pub(crate) flat_ground: bool,
-    /// How far the sampled landscape polyline sits **below** the walkable ground surface.
+    /// How far the sampled landscape polyline sits **below** the walkable ground surface, for the
+    /// **fallback** only.
     ///
-    /// `Landscape_GroundHeightAt` returns the generator's polyline, but the collision bricks are
-    /// centred on it: a flat brick's top face is `H/2 - 6.43` = 13.7..18.7 units above the chord
-    /// (`battle-terrain.md` section 8). Without this offset every sampled ground point, the spawn
-    /// placement and the foot clamp are that far inside the terrain.
+    /// The ground query reads the terrain bricks' own top faces (`terrain::surface_at`), which are the
+    /// surface the feet rest on and vary per brick. `Landscape_GroundHeightAt` is only sampled where
+    /// no brick is near (the map, the squad card, a gap between bricks); there its polyline is the
+    /// chord the bricks are centred on, and a flat brick's top face is `H/2 - 6.43` = 13.7..18.7 units
+    /// above it (`battle-terrain.md` section 8), so the average is subtracted.
     pub(crate) ground_height_offset: f32,
     /// Whether a walker's battle spawn puts it on the ground with its legs deployed.
     ///

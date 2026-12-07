@@ -1450,15 +1450,19 @@ pub(crate) fn joint_angle(joint: usize) -> f32 {
     unsafe { angle(b2) }
 }
 
-/// The heightmap sample under `x`, corrected onto the walkable terrain surface, or `NaN` when the
-/// terrain cannot be read.
+/// The walkable ground under `x`, or `NaN` when no ground can be read.
 ///
-/// `Landscape_GroundHeightAt` returns the generator's polyline; the collision bricks are centred on
-/// it, so their top face is `H/2 - 6.43` (13.7..18.7) game units above it. `ground_height_offset`
-/// moves the sample onto that surface, which is where a foot can actually rest.
+/// The real surface is the ground bricks' own top faces ([`crate::terrain::surface_at`]): their height
+/// varies per brick and sits 13.7..18.7 units above the generator's polyline, which is why the
+/// `ground_height_offset` average left feet floating or sunk. The polyline is only a fallback for a
+/// point with no brick nearby (the map, the squad card, a gap between bricks).
 pub(crate) fn ground_under(x: f32) -> f32 {
     if !x.is_finite() {
         return f32::NAN;
+    }
+
+    if let Some(top) = crate::terrain::surface_at(x) {
+        return top;
     }
 
     let at = Vec2 { x, y: 0.0 };

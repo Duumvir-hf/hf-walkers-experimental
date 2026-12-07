@@ -173,8 +173,6 @@ pub(crate) struct Vec2 {
 type SnapBodyToAnchor = unsafe extern "C" fn(usize, f32);
 /// `safeSetBodyPosition(Body *, float, float)`.
 type SetBodyPosition = unsafe extern "C" fn(usize, f32, f32);
-/// `Landscape_GroundHeightAt(Vec2 *out, Vec2 *at, int *segment)`.
-type GroundHeightAt = unsafe extern "C" fn(*mut Vec2, *const Vec2, *mut i32);
 /// `Frame_GetOrientedSize(Body *, Vec2 *out)`.
 type OrientedSize = unsafe extern "C" fn(usize, *mut Vec2);
 /// `Node_GetRootPart(Node *) -> Body *`.
@@ -210,17 +208,6 @@ unsafe fn set_body_position(body: usize, x: f32, y: f32) {
 /// `body` must be a live body with its own b2 body.
 pub(crate) unsafe fn move_body(body: usize, x: f32, y: f32) {
     unsafe { set_body_position(body, x, y) };
-}
-
-/// `Landscape_GroundHeightAt`, the level's own heightmap sample.
-///
-/// # Safety
-/// Both pointers must be valid for one `Vec2` (and the segment index for one `i32`).
-unsafe fn ground_height_at(out: &mut Vec2, at: &Vec2, segment: &mut i32) {
-    // SAFETY: the address is the game's own function with the documented signature.
-    let sample: GroundHeightAt = unsafe { std::mem::transmute(GROUND_HEIGHT_AT) };
-    // SAFETY: the caller passes live stack values.
-    unsafe { sample(out, at, segment) };
 }
 
 /// `Frame_GetOrientedSize`, the body's size pair with the ninety-degree swap applied.
@@ -544,16 +531,12 @@ fn place_on_ground(creature: usize, clearance: f32) -> Option<Placement> {
         }
     };
 
-    let mut surface = Vec2::default();
-    let mut segment = 0_i32;
-    // SAFETY: both out-parameters are ours and the game only reads `at`'s x.
-    unsafe { ground_height_at(&mut surface, &hull, &mut segment) };
-    if !surface.y.is_finite() {
+    // The real walkable surface is the ground bricks' top faces; the polyline only stands in for a
+    // point with no brick nearby (`ground_under` picks whichever it can see).
+    let surface_y = crate::gait::ground_under(hull.x);
+    if !surface_y.is_finite() {
         return None;
     }
-    // The sampled polyline sits `ground_height_offset` below the walkable brick surface.
-    let offset = crate::snapshot().map_or(0.0, |config| config.ground_height_offset);
-    let surface_y = surface.y - offset;
 
     let lowest = lowest_point(creature)?;
     let delta = (surface_y - clearance) - lowest;

@@ -269,13 +269,14 @@ pub(crate) fn tick(config: &'static config::Config, dt: f32) {
 
     // The hull's height and x since arming, for the stance legs' height/pitch hold. Both are measured
     // from the arming pose, so the terrain's own tilt is what the hull keeps; the height is the gap
-    // above the ground under the hull, so a slope is followed rather than fought.
+    // above the ground under the hull, so a slope is followed rather than fought. `rise` is positive
+    // when the hull is *higher* than it armed, which is the sign `stance_correction` expects.
     let hull = crate::battle::creature_world_point(walk.creature);
     let balance = Balance {
         rise: hull.map_or(0.0, |point| {
             let ground = gait::ground_under(point.x);
             if ground.is_finite() && walk.hull_ground.is_finite() {
-                (walk.hull_ground - walk.hull_start.y) - (ground - point.y)
+                (ground - point.y) - (walk.hull_ground - walk.hull_start.y)
             } else {
                 walk.hull_start.y - point.y
             }
@@ -1227,8 +1228,9 @@ fn log_frame(walk: &Walk, report: &[Report], held: Option<f32>) {
     let ground = crate::gait::ground_under(hull_x);
     let moved = hull_x - walk.hull_start.x;
     // The same number the stance hold uses: the hull's gap above the ground, against the arming one.
+    // Positive means the hull is *higher* than it armed.
     let rise = if ground.is_finite() && walk.hull_ground.is_finite() {
-        (walk.hull_ground - walk.hull_start.y) - (ground - hull_y)
+        (ground - hull_y) - (walk.hull_ground - walk.hull_start.y)
     } else {
         walk.hull_start.y - hull_y
     };
