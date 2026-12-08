@@ -989,6 +989,10 @@ fn drive(
     // test both need it (the pin and the holds are gated on contact, not on the anchor distance).
     let live_foot = gait::foot_world(leg.assembly.calf, leg.ik.foot_shift);
     let live_ground = live_foot.map_or(f32::NAN, |foot| gait::ground_under(foot.x));
+    // The foot is on the ground this frame: what the holds need, and what decides whether a stance may
+    // push at all (see `pushing` below).
+    let in_contact = live_ground.is_finite()
+        && live_ground - live_foot.map_or(f32::NAN, |foot| foot.y) <= settings.stance_grip_gap;
 
     // A stance's anchor follows the foot: a foot that has drifted behind its plant while still
     // bearing the hull is re-anchored where it stands, a plant the live hip has stretched the leg onto
@@ -1087,8 +1091,6 @@ fn drive(
             //   with no pin, no stroke and no hold at all: 2026-12-08, `clr 0.1` with `hold +0.0` and
             //   `err` 7, and the hull rode 10 units up out of its stance until every leg was out of
             //   reach. The anchor itself is re-taken at the foot by `drifted_plant`.
-            let clearance = live_ground - live_foot.map_or(f32::NAN, |foot| foot.y);
-            let in_contact = clearance.is_finite() && clearance <= settings.stance_grip_gap;
             let on_anchor = leg.gap <= settings.stance_grip_gap;
             let reach = leg.ik.l1 + leg.ik.l2;
             let scale = if reach > 1.0 {
@@ -1244,7 +1246,13 @@ fn drive(
     let torque = gait::leg_torque(leg.assembly.thigh) * settings.torque_scale;
     let hip_rate = settings.servo_gain * thigh - settings.servo_damping * omega1;
     let knee_rate = settings.servo_gain * calf - settings.servo_damping * (omega2 - omega1);
-    if passive {
+    // A stance whose foot is in the air must never *push* the hull: aiming at a plant below a foot that
+    // has not reached it lengthens the leg, and the reaction lifts the hull instead of dropping the
+    // foot (2026-12-08: the front half of a walker went 14 units up during the arming settle, its legs
+    // stretched forward with `clr` 4 -> 14, while the back pair held). Gravity brings the foot down;
+    // the servo takes over the moment it touches.
+    let pushing = stance && !in_contact && target.y > live_foot.map_or(f32::NAN, |foot| foot.y);
+    if passive || pushing {
         // A stance with no terrain under its plant has nothing to push against; driving it toward
         // the plant only torques the hull around (the 16:44 log lifted it 12 units). Let it hang.
         gait::set_motor(leg.assembly.hip, 0.0, 0.0);
