@@ -1581,6 +1581,37 @@ What the next check must answer:
 3. The pitch: `leading_step` 1.15 now clamps to the plant margin on its own, so the stride becomes
    whatever the leg can reach - does the hull still roll?
 
+### The knee's joint limit capped the aim cone (2026-12-08, after the 03:28 check)
+
+The user, watching the planted legs: *"when the legs clamp, their white square is still sliding
+backwards, yet they cannot move because of said clamp"*, then, after reading the 03:17 entry: *"make the
+angle clamp for calves 45deg inwards, and 90deg (or 75) outwards"*, and *"the calf is supposed to fold
+inwards; the higher the degree, the more the calf folds inwards"*.
+
+That is right about the ceiling, with one trap: the **config cone is not the only clamp**. At arming
+`battle::limit_joint` writes `KNEE_FOLD` / `KNEE_UNFOLD` into the revolute itself, so the joint stops the
+leg whatever `calf_out_degrees` says. `KNEE_UNFOLD` was 70 (20 degrees off straight), so widening only
+the cone would have changed nothing.
+
+Changes in this build (136 tests):
+
+* `KNEE_UNFOLD` 70 -> **75** (15 degrees off straight, still impossible to invert - the old
+  `calf_out 130` bug was 40 degrees *past* straight).
+* Play and shipped config: `calf_in_degrees` 90 -> **45**, `calf_out_degrees` 70 -> **75**.
+
+What the 03:28 log says about the sizes: with the plant margin at 0.90 nothing clipped outward at all
+(the calf's raw outward peaked at +62 against a 70 limit) and the calf's raw inward peaked at **-54**,
+so the new 45 inward cone *will* clip the swing's deepest tuck. If the swinging foot starts dragging or
+landing short, `calf_in_degrees` 45 -> 60 is the knob (the inward cone is what tucks the foot under the
+hull during a swing).
+
+What the next check must answer:
+
+1. Do the white wish squares now sit with their feet (green) instead of drifting away?
+2. Does a swinging foot still clear the ground (`clr` peaking near `lift`), or does the 45-degree tuck
+   clip it and drag?
+
+
 
 
 
