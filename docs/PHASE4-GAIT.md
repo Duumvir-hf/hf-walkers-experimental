@@ -1733,6 +1733,46 @@ and the fact that a leg only ever pushes through a foot that is on the ground.
 
 
 
+### It walks: 5.6 u/s once the hull stops climbing (2026-12-08, 04:48 log)
+
+`Highfleetcracked_2026-12-08_04-48-29.log`, build `32D3391...` (`rest = stance && passive`), 330
+frames, 34.5 s, dir +1 only, 116 units of hull travel. The rest-pose gate is fixed and the gait is
+sound: this is the first log with a sustained 5 u/s.
+
+`moved` 0 -> 116 (100.7 units in the first 30 s). Five-second windows: 0.75 / 2.6 / 3.74 / **2.46** /
+4.82 / **5.86** u/s, and 24-29 s sampled every 0.5 s is a steady 4.4-6.2 (mean 5.5) at `rise` 0.4-2.2.
+The 15-20 s dip is not the stroke (below).
+
+`REST` appears on 15 of 1320 leg-frames and **every one of them is a `passive (plant out of reach)`
+leg** (`reach` 1.00-1.05, foot `clr` 2.0-4.1). A leg that is merely lagging never gets it now.
+
+**The climb is the whole story of the dip.** `rise` runs -8 .. +5.3 and `pitch` -9.1 .. +3.6 over the
+run, and the rear pair goes passive only while `rise` is above about +3.5 (18.0-18.3 s at +5.2,
+20.5-21.4 s at +4.6). The repairs cannot save that plant: `plant_toward` refuses **every** sample once
+the vertical hip-to-ground drop reaches `PLANT_MARGIN * reach` (0.90 x 24.1 = 21.7), and in the passive
+frames the drop is 22.4 (hip 169.9, bricks 192.3, 0.93 of a 24.1 leg), so `kept_plant` returns `None`
+and the leg spends the rest of its stance passive. The hull then loses one diagonal: `moved` 56.4 ->
+57.3 over 0.6 s (1.5 u/s) at 21.7-22.3 s, it sinks back to `rise` 1.3, re-plants, and
+re-accelerates. So the open "hull climbing out of its stance" and "2-4 u/s" items are one loop, and it
+is **transient**: under `rise` 2 the walk is smooth and fast. The 0.90 margin is deliberate (the holds
+need reach to lengthen a leg), so the lever is the climb, not the margin.
+
+Secondary, measured and not changed:
+
+* **The thigh cone clips 237 leg-frames (18 %)**: `thigh -69->-45`, `-67->-45`, `-63->-45` on swings,
+  up to 24 degrees thrown away. That is the contingency the previous section named, now with evidence:
+  `landed 9.3 short` and `8.4 short` on the first two swings, then 2.2 / 2.1, with a swing `err` up to
+  9.2. `thigh_cone_degrees 45 -> 50-55` is the next thing to try.
+* `calf` clips 24 leg-frames, `CLAMP` (`foot_capture`) 36, `reach` peaks at 1.06.
+* `re-planted nearer` logs at most **once per leg per battle** (`replant_logged`), so its 3 lines
+  under-report the repairs; do not read the count as the repair rate.
+* After the key is released the hull keeps drifting (114.1 -> 116.0 over 1.5 s) while the cycle
+  finishes. By design.
+
+Nothing in the log is a fault in the walker: no `WARN`/`ERROR`/panic from `hf_walkers`, no
+`standing down`, no `idle` leg, no tip. (`hf_multi_joint` logs one `ERROR` per launch - its power site
+"differs from the recorded vanilla build" - which belongs to that mod, not this one.)
+
 ## Damage and failure
 
 Legs are ordinary damageable parts.
