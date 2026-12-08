@@ -323,6 +323,9 @@ pub(crate) fn tick(config: &'static config::Config, dt: f32) {
                 walk.hull_start.y - point.y
             }
         }),
+        // The frame's own velocity, so the height hold has a rate to damp with: y points down, so a
+        // hull sinking has a positive `vy` and a negative rate of rise.
+        rise_rate: hull_velocity(walk.creature).map_or(0.0, |velocity| -velocity.y),
         hull_x: hull.map_or(walk.hull_start.x, |point| point.x),
     };
     // The stroke only runs while the cycle does: a trot that stands still must not drive the hull.
@@ -443,6 +446,17 @@ fn hull_angle_rate(creature: usize) -> Option<f32> {
     }
 
     gait::body_angular_velocity(frame)
+}
+
+/// The hull's own velocity, through the creature's frame part.
+fn hull_velocity(creature: usize) -> Option<Vec2> {
+    // SAFETY: the caller proved the creature readable; `root_part` returns its frame.
+    let frame = unsafe { crate::battle::root_part(creature) };
+    if frame == 0 {
+        return None;
+    }
+
+    gait::body_velocity(frame)
 }
 
 /// A solved pose after the movement cone, with the requests it came from (for the log).
@@ -731,6 +745,9 @@ fn diagonal_offset(group: usize, leg: usize) -> f32 {
 struct Balance {
     /// How far the hull has risen above its arming height, in game units (`+` = higher).
     rise: f32,
+    /// How fast that gap is changing, in game units per second (`+` = rising). The height hold's D
+    /// term: with a P only, a hull that a step lifted took nine seconds to settle again.
+    rise_rate: f32,
     /// The hull's own x, so a leg knows which end of the body it stands on.
     hull_x: f32,
 }
@@ -768,7 +785,7 @@ fn stance_correction(
 ) -> f32 {
     let hold = settings.pitch_gain * (pitch - settings.pitch_bias * direction)
         + settings.pitch_rate_gain * pitch_rate;
-    settings.height_gain * balance.rise
+    settings.height_gain * balance.rise + settings.height_rate_gain * balance.rise_rate
         - hold.clamp(-HOLD_PITCH_LIMIT, HOLD_PITCH_LIMIT) * (hip_x - balance.hull_x)
 }
 
@@ -1839,6 +1856,36 @@ mod tests {
                 1.0,
                 10.0
             )
+        );
+    }
+
+    #[test]
+    fn the_height_rate_term_damps_a_rise_that_has_not_grown_yet() {
+        let settings = config::Gait {
+            height_gain: 0.0,
+            height_rate_gain: 2.0,
+            pitch_gain: 0.0,
+            pitch_rate_gain: 0.0,
+            ..Default::default()
+        };
+        let level = Balance::default();
+
+        // The hull is still at its arming height but already moving up: every leg pulls down now.
+        let rising = Balance {
+            rise_rate: 1.5,
+            ..level
+        };
+        assert!((stance_correction(&settings, rising, 0.0, 0.0, 1.0, 10.0) - 3.0).abs() < 1e-5);
+
+        // Sinking is pushed back up, and a hull that is not moving gets nothing from this term.
+        let sinking = Balance {
+            rise_rate: -1.5,
+            ..level
+        };
+        assert!((stance_correction(&settings, sinking, 0.0, 0.0, 1.0, 10.0) + 3.0).abs() < 1e-5);
+        assert_eq!(
+            stance_correction(&settings, level, 0.0, 0.0, 1.0, 10.0),
+            0.0
         );
     }
 

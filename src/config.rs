@@ -58,6 +58,7 @@
 //!     "stance_lift": 0.0,
 //!     "stance_pin": true,
 //!     "height_gain": 0.6,
+//!     "height_rate_gain": 1.0,
 //!     "pitch_gain": 0.30,
 //!     "pitch_rate_gain": 0.5,
 //!     "pitch_bias": 0.0,
@@ -108,7 +109,8 @@
 //!   optional vertical squat (`0` is the default: raising the wish lowers the hull), `stance_pin`
 //!   teleports the foot back onto its plant every frame, `height_gain`/`pitch_gain` are the two
 //!   stance holds (the hull's gap above the ground and its angle since arming, both through where a
-//!   stance leg wants its foot), `pitch_rate_gain` adds the hull's rate of pitch to that hold and
+//!   stance leg wants its foot), `pitch_rate_gain` adds the hull's rate of pitch to that hold,
+//!   `height_rate_gain` adds its rate of rise, and
 //!   `pitch_bias` is the lean into the walk it holds instead of the arming angle,
 //!   `thigh_cone_degrees` is how far a thigh may swing either side of its arming angle,
 //!   `calf_in_degrees`/`calf_out_degrees` are the knee's two halves (a 90/45 pair is the 2:1 cone),
@@ -442,6 +444,15 @@ pub(crate) struct Gait {
     /// a leg that is asked to reach further down pulls the hull back onto its feet. `0` turns the
     /// height hold off.
     pub(crate) height_gain: f32,
+    /// How strongly a stance leg's target opposes the hull's **rate** of rise, in game units of target
+    /// height per game unit per second.
+    ///
+    /// The height hold is a P, and on a heavy hull that is a slow, lightly damped loop: a step that
+    /// lifted the hull took nine seconds to bring it back down (2026-12-08: the hull rose 9 units and
+    /// sank 9 again on flat ground over 18 s, while the pitch wandered +7 to -5 degrees). This is the
+    /// height hold's D term, as `pitch_rate_gain` is the pitch hold's. `0` leaves the height hold as
+    /// it was.
+    pub(crate) height_rate_gain: f32,
     /// How strongly a stance leg's target moves to cancel the hull's pitch, in game units of target
     /// height per radian per unit of the hip's distance from the hull's centre.
     ///
@@ -501,6 +512,7 @@ impl Default for Gait {
             stance_lift: 0.0,
             stance_pin: true,
             height_gain: 0.6,
+            height_rate_gain: 0.0,
             pitch_gain: 0.30,
             pitch_rate_gain: 0.5,
             pitch_bias: 0.0,
@@ -815,6 +827,7 @@ impl Config {
             }
             for (field, value) in [
                 ("height_gain", self.gait.height_gain),
+                ("height_rate_gain", self.gait.height_rate_gain),
                 ("pitch_gain", self.gait.pitch_gain),
                 ("pitch_rate_gain", self.gait.pitch_rate_gain),
             ] {
