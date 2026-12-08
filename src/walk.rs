@@ -28,7 +28,17 @@ const SETTLE_SECONDS: f32 = 0.5;
 /// The two legs of the trot are half a cycle apart.
 const REAR_OFFSET: f32 = 0.5;
 /// A plant is kept inside this fraction of the leg's full reach.
+///
+/// This is the hard limit the IK and the repairs may use; **plants** are planned to [`PLANT_MARGIN`]
+/// instead, which leaves the couple the height/pitch holds ask for somewhere to go.
 const REACH_MARGIN: f32 = 0.95;
+/// The fraction of the leg a **plant** is placed inside, so a stance starts with room to extend.
+///
+/// A plant at `REACH_MARGIN` has nothing left: the holds need one end of the hull to lengthen its legs
+/// (a wish below the plant) and the other to shorten, and at 0.95 both are at the cone and the reach
+/// line already (2026-12-08, 03:17: `calf +61` clipped and `reach 0.98 -> 1.04` on the leading leg,
+/// which then went `passive (plant out of reach)` and left the hull on three legs).
+const PLANT_MARGIN: f32 = 0.90;
 /// The most pitch a stance leg's hold may ask for, in radians (about 20 degrees).
 ///
 /// It bounds the P and D terms together: at an 18-unit hip offset 20 degrees is already ~6 units of
@@ -578,10 +588,10 @@ fn plant_at(hip: Vec2, x: f32, ground: f32, fallback_y: f32, reach: f32) -> Vec2
                 fallback_y
             },
         };
-        return clamp_reach(hip, want, REACH_MARGIN * reach);
+        return clamp_reach(hip, want, PLANT_MARGIN * reach);
     }
 
-    let max = REACH_MARGIN * reach;
+    let max = PLANT_MARGIN * reach;
     let drop = ground - hip.y;
     if drop >= max {
         return clamp_reach(hip, Vec2 { x, y: ground }, max);
@@ -608,7 +618,7 @@ fn first_plant(hip: Vec2, x: f32, ground: f32, fallback: Vec2, reach: f32) -> Ve
     if ground.is_finite() && ground >= hip.y {
         plant_at(hip, x, ground, fallback.y, reach)
     } else {
-        clamp_reach(hip, fallback, REACH_MARGIN * reach)
+        clamp_reach(hip, fallback, PLANT_MARGIN * reach)
     }
 }
 
@@ -635,7 +645,7 @@ fn plant_toward<F>(hip: Vec2, x: f32, reach: f32, mut ground_at: F) -> Option<Ve
 where
     F: FnMut(f32) -> f32,
 {
-    let max = REACH_MARGIN * reach;
+    let max = PLANT_MARGIN * reach;
     let step = x - hip.x;
     let mut best: Option<Vec2> = None;
 
@@ -675,7 +685,7 @@ fn kept_plant<F>(hip: Vec2, plant: Vec2, reach: f32, ground_at: F) -> Option<Vec
 where
     F: FnMut(f32) -> f32,
 {
-    if reach <= 0.0 || gait::distance(hip, plant) <= REACH_MARGIN * reach {
+    if reach <= 0.0 || gait::distance(hip, plant) <= PLANT_MARGIN * reach {
         return None;
     }
 
@@ -988,7 +998,14 @@ fn drive(
         let reach_now = leg.ik.l1 + leg.ik.l2;
         let hip_now = gait::hip_point(leg.assembly).unwrap_or(leg.plant);
         let ground = gait::ground_under(leg.plant.x);
-        let repair = drifted_plant(leg.plant, live_foot, live_ground, settings.foot_capture)
+        // Re-anchoring only makes sense at a foot the leg could actually **stand on**: a leg already
+        // stretched onto its limit has its foot on the reach line, so `drifted_plant` would put the
+        // anchor back at that stretched foot every frame and win the race against `kept_plant`, which
+        // is the repair that would have brought it in (2026-12-08, 03:17: `reach 0.98 -> 1.04`, then
+        // `passive (plant out of reach)` for the whole stance with its foot 1.6 above the bricks).
+        let standable =
+            live_foot.filter(|foot| gait::distance(hip_now, *foot) <= REACH_MARGIN * reach_now);
+        let repair = drifted_plant(leg.plant, standable, live_ground, settings.foot_capture)
             .map(|moved| (moved, "re-anchored at its foot (it drifted off the plant)"))
             .or_else(|| {
                 kept_plant(hip_now, leg.plant, reach_now, |at| gait::ground_under(at)).map(|kept| {
@@ -2157,7 +2174,7 @@ fn the_first_plant_goes_to_the_terrain_when_the_leg_can_reach_it() {
 
     // Ground out of reach: the plant is pulled onto the reachable margin, not the terrain.
     let plant = first_plant(hip, 8.0, 40.0, hanging, 24.0);
-    assert!((gait::distance(plant, hip) - REACH_MARGIN * 24.0).abs() < 1e-3);
+    assert!((gait::distance(plant, hip) - PLANT_MARGIN * 24.0).abs() < 1e-3);
     assert!(plant.y < 40.0);
 
     // No terrain sample: the hanging foot is kept.
@@ -2170,7 +2187,7 @@ fn a_step_that_is_too_long_is_shortened_along_the_ground() {
     // The hip stands 16 above the ground and the leg reaches 0.95 x 24 = 22.8, so the foot may be
     // sqrt(22.8^2 - 16^2) = 16.2 units ahead of the hip at most.
     let hip = Vec2 { x: 0.0, y: 0.0 };
-    let span = ((REACH_MARGIN * 24.0).powi(2) - 16.0_f32.powi(2)).sqrt();
+    let span = ((PLANT_MARGIN * 24.0).powi(2) - 16.0_f32.powi(2)).sqrt();
 
     // A perfectly reachable step keeps its x and stays on the terrain.
     let plant = plant_at(hip, 10.0, 16.0, 0.0, 24.0);
@@ -2181,7 +2198,7 @@ fn a_step_that_is_too_long_is_shortened_along_the_ground() {
     let plant = plant_at(hip, 30.0, 16.0, 0.0, 24.0);
     assert!((plant.x - span).abs() < 1e-3, "{}", plant.x);
     assert_eq!(plant.y, 16.0);
-    assert!((gait::distance(plant, hip) - REACH_MARGIN * 24.0).abs() < 1e-3);
+    assert!((gait::distance(plant, hip) - PLANT_MARGIN * 24.0).abs() < 1e-3);
 
     // The same on the other side, and a step behind the hip is shortened the same way.
     assert!((plant_at(hip, -30.0, 16.0, 0.0, 24.0).x + span).abs() < 1e-3);
@@ -2190,14 +2207,14 @@ fn a_step_that_is_too_long_is_shortened_along_the_ground() {
     // reach line instead of being planted in the air.
     let high = Vec2 { x: 0.0, y: 0.0 };
     let plant = plant_at(high, 4.0, 30.0, 0.0, 24.0);
-    assert!((gait::distance(plant, high) - REACH_MARGIN * 24.0).abs() < 1e-3);
+    assert!((gait::distance(plant, high) - PLANT_MARGIN * 24.0).abs() < 1e-3);
     assert!(plant.y < 30.0);
 }
 
 #[test]
 fn a_stance_re_plants_itself_when_the_hull_stretches_the_leg() {
     let reach = 24.0;
-    let max = REACH_MARGIN * reach;
+    let max = PLANT_MARGIN * reach;
     let hip = Vec2 { x: 0.0, y: 0.0 };
     let level = |_x: f32| 18.0;
 
@@ -2225,10 +2242,13 @@ fn a_stance_re_plants_itself_when_the_hull_stretches_the_leg() {
 fn a_step_down_the_leg_cannot_span_is_planted_before_the_drop() {
     let reach = 24.0;
 
-    // Level ground everywhere: the step keeps its far end.
+    // Level ground everywhere: a step inside the reach keeps its far end.
     let flat = |_x: f32| 16.0;
+    let plant = plant_toward(Vec2::default(), 12.0, reach, flat).expect("planted");
+    assert_eq!(plant, Vec2 { x: 12.0, y: 16.0 });
+    // ...and one past it is shortened along the ground (21.6 of reach at a 16-unit drop is 14.5 out).
     let plant = plant_toward(Vec2::default(), 16.0, reach, flat).expect("planted");
-    assert_eq!(plant, Vec2 { x: 16.0, y: 16.0 });
+    assert!((plant.y - 16.0).abs() < 1e-6 && plant.x < 16.0, "{plant:?}");
 
     // A brick edge 6 units out falling away to a footing 24 below the hip, which the leg (22.8 at the
     // margin) cannot reach: the step stops on the upper brick instead of hanging in the air.
