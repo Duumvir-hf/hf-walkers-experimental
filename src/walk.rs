@@ -811,19 +811,28 @@ fn stance_wish(hip: Vec2, plant: Vec2, x: f32, want: f32, reach: f32) -> (Vec2, 
         );
     }
 
-    let margin = REACH_MARGIN * reach;
-    // `y` points down, so the wish sits `dy` above the hip when it is at `plant.y - want`.
+    let reach_margin = REACH_MARGIN * reach;
+    let working = PLANT_MARGIN * reach;
     let dy0 = plant.y - hip.y;
-    let mut dy = dy0 - want;
+    let dx_plant = plant.x - hip.x;
     let mut limited = false;
-    if dy.abs() > margin {
-        dy = margin * dy.signum();
+
+    // The hold may only use the room the leg has **at its plant's own x**. Measured from the reach
+    // instead, a wide rig over-drives it: the pitch term scales with `hip_x - hull_x`, and on
+    // `walkersmall2biglegs2` (hips 107 units apart on 47.5-unit legs) that lever turns 5 degrees of
+    // error into a 23-unit offset - half the leg - so the wish was clamped onto the reach circle, the
+    // servo held the leg straight (`err` 36), and a straight leg is a strut: the pin drags the hull
+    // instead of holding it (13:57 and 14:21 logs, `reach 0.95 hold -22.9 REACH`).
+    let room = (working * working - dx_plant * dx_plant).max(0.0).sqrt();
+    let used = want.clamp(dy0 - room, dy0 + room);
+    if (used - want).abs() > 1e-3 {
         limited = true;
     }
-    let y = hip.y + dy;
-    let used = plant.y - y;
-    // Whatever the hold did not need is what the stroke may still use, in the same circle.
-    let room = (margin * margin - dy * dy).max(0.0).sqrt();
+
+    let dy = dy0 - used;
+    // Now the stroke: whatever the hold left, in the same circle. `y` points down, so the wish sits
+    // `dy` above the hip.
+    let room = (reach_margin * reach_margin - dy * dy).max(0.0).sqrt();
     let dx = x - hip.x;
     let x = if dx.abs() > room {
         limited = true;
@@ -832,7 +841,7 @@ fn stance_wish(hip: Vec2, plant: Vec2, x: f32, want: f32, reach: f32) -> (Vec2, 
         x
     };
 
-    (Vec2 { x, y }, used, limited)
+    (Vec2 { x, y: hip.y + dy }, used, limited)
 }
 
 /// The world angle of the line through the feet: the ground the hull stands on, in the angle
@@ -3238,10 +3247,12 @@ fn the_diagonal_pairs_walk_together() {
 
 #[test]
 fn a_stance_wish_stays_inside_the_leg_it_is_given_to() {
-    // A 24-unit leg, its plant 8 ahead and 16 below the hip: the wish may sit 22.8 units away.
+    // A 24-unit leg, its plant 8 ahead and 16 below the hip. Its working range ends at
+    // PLANT_MARGIN (0.90 x 24 = 21.6), which at that x leaves sqrt(21.6^2 - 8^2) = 20.1 of height.
     let hip = Vec2 { x: 0.0, y: 0.0 };
     let plant = Vec2 { x: 8.0, y: 16.0 };
-    let margin = REACH_MARGIN * 24.0;
+    let reach = REACH_MARGIN * 24.0;
+    let room = ((PLANT_MARGIN * 24.0).powi(2) - 64.0).sqrt();
 
     // A stroke inside the reach is untouched, with its hold exactly as asked.
     let (wish, offset, limited) = stance_wish(hip, plant, plant.x - 4.0, 2.0, 24.0);
@@ -3253,23 +3264,26 @@ fn a_stance_wish_stays_inside_the_leg_it_is_given_to() {
     // its 2 units: the leg has the length for both, and only the stroke is over its share.
     let (wish, offset, limited) = stance_wish(hip, plant, -30.0, 2.0, 24.0);
     assert!(limited);
-    assert!(gait::distance(wish, hip) <= margin + 1e-3);
+    assert!(gait::distance(wish, hip) <= reach + 1e-3);
     assert!((offset - 2.0).abs() < 1e-5, "{offset}");
     assert_eq!(wish.y, 14.0);
 
-    // A hold the leg does not have the length for is taken back to what it has, rather than being
-    // lost with the wish: an unreachable target is a servo pressed onto its limit (`reach 1.16`,
-    // `err 14.8` measured on 2026-12-08).
-    let (wish, offset, limited) = stance_wish(hip, plant, hip.x, 60.0, 24.0);
+    // A hold the leg does not have the room for is taken back to the room there is, rather than turned
+    // into a straight leg: an unreachable target is a servo pressed onto its limit (`reach 1.16`,
+    // `err 14.8` measured on 2026-12-08). Lengthening is what runs out first.
+    let (wish, offset, limited) = stance_wish(hip, plant, hip.x, -60.0, 24.0);
     assert!(limited);
-    assert!((offset - (16.0 + margin)).abs() < 1e-3, "{offset}");
+    assert!((offset - (16.0 - room)).abs() < 1e-3, "{offset}");
     assert_eq!(wish.x, 0.0);
-    assert!((gait::distance(wish, hip) - margin).abs() < 1e-3);
 
-    // Below the plant the same rule applies, and it is the same 22.8 units of length.
-    let (_, offset, limited) = stance_wish(hip, plant, hip.x, -60.0, 24.0);
+    // Shortening has far more room - the leg can fold - so a big positive hold is not limited here.
+    let (_, offset, _) = stance_wish(hip, plant, hip.x, 12.0, 24.0);
+    assert!((offset - 12.0).abs() < 1e-4, "{offset}");
+
+    // A hold past even that is taken back to the room on the other side.
+    let (_, offset, limited) = stance_wish(hip, plant, hip.x, 60.0, 24.0);
     assert!(limited);
-    assert!((offset - (16.0 - margin)).abs() < 1e-3, "{offset}");
+    assert!((offset - (16.0 + room)).abs() < 1e-3, "{offset}");
 
     // A leg with no reach is left exactly as it was.
     let (wish, offset, limited) = stance_wish(hip, plant, -30.0, 2.0, 0.0);
