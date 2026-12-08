@@ -1773,6 +1773,42 @@ Nothing in the log is a fault in the walker: no `WARN`/`ERROR`/panic from `hf_wa
 `standing down`, no `idle` leg, no tip. (`hf_multi_joint` logs one `ERROR` per launch - its power site
 "differs from the recorded vanilla build" - which belongs to that mod, not this one.)
 
+### Walking backwards ended in a somersault (2026-12-08, 04:55 log)
+
+`Highfleetcracked_2026-12-08_04-55-44.log`, same build. User: *"my walker suddenly started lifting up,
+then jumped."* It did, and then it went over: the hull climbed until the ground was **outside the legs'
+reach**, both front legs lost it, the nose-up pitch ran away, the trot stood down (`the hull tipped past
+the limit`) and the hull ended inverted (angle -139 to -169). The 161 walk frames are all `dir -1`: the
+user pressed A at 2.7 s and it walked backwards for 13 s.
+
+* **Arming** (04:55:57): back hip 17.2, front 15.0 above the ground (the 04:48 log armed at 14.1/15.0 on
+  ground ~7 units higher), feet 5.5 and 2.1 above it, front-left plant 2.1 below its own ground.
+* **0.5-2.7 s it sinks**: `rise` -5.4 and the front feet `clr -5.2`, i.e. **5 units inside the bricks**;
+  box2d then has to push them back out. The recovery **overshoots**: `rise` 0 -> +5.4 by 11 s.
+* **11-14.7 s**: `rise` +4.4..+5.5, `pitch` -5.7 -> -8.9, and the front pair is **cone-clipped every
+  frame**: `thigh +73->+45`, `+79->+45`, `+83->+45`, `+105->+45` (front-left), 30 to 60 degrees of the
+  solved pose thrown away, `reach` 0.94 -> 0.96.
+* **15.0-15.1 s**: the front-right hip rises from 23.7 to 25.5 units over a **24.1-unit leg** (`clr` 1.8
+  -> 2.3, `reach` 1.01) and the leg goes `passive (plant out of reach)` + REST. This is not a margin
+  effect: at that hip height the ground is beyond the leg itself, so `plant_toward` has nothing standable
+  to offer at any x and no repair can help.
+* **15.7 s**: both front legs passive, feet 19-24 above the bricks, `reach` 1.53-1.67.
+* **15.1-15.9 s, the visible "jump"**: `rise` 6.8 -> 13.5, `angle` -10.6 -> -33.7 (26 deg/s).
+* **Then three re-arms with the hull airborne and inverted** (04:56:13/15/17): hips 20.6, 45.4 and 66.4
+  above the ground, plants 24.8 and 45.0 above the bricks, `reach 24.1 -> s`. Arming checks neither that
+  the hull is upright nor that the feet are near the ground.
+
+Why the pitch could not be recovered once the front went: the holds act only through a foot **on the
+ground**, and the two holds **fight** at the back end. Measured at 15.1 s on the back-left leg: `rise`
++6.8 asks `+4.1` of hold, the saturated pitch term contributes `-5.7` (`-0.35 rad` clamp x its 16-unit
+hip offset), and the logged hold is `-1.0` - a *below-the-plant* wish, which pushes that end of the hull
+**up**. Both terms are individually right; together they let the hull keep climbing while the nose went
+up, because at that point only the back pair had a foot at all.
+
+So the sequence is: arming a little high -> sink into the bricks -> overshoot upward -> slow unopposed
+climb while cone-clipped -> the ground leaves the legs' reach -> the front pair dies -> the pitch runs
+away -> tip.
+
 ## Damage and failure
 
 Legs are ordinary damageable parts.
