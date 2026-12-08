@@ -2085,6 +2085,73 @@ used) is now applied to `stance_grip_gap`, `foot_capture` and `lift` too, at eve
 
 143 tests, DLL `C2AE1A39...52D35B` (613 888 B).
 
+### The tilt: the wish was out of reach, and the reference was the tilt itself (2026-12-08, build after the 12:55 log)
+
+The user's report on the big-leg rig (12:51 and 12:55 logs, the pre-scale build): *"i held D, the ship
+almost instantly tilted and put the front legs out of reach"*, and the correction to the handoff: **the
+pair that loses the ground is the leading one** - A tilts clockwise, D counter-clockwise, so the leading
+end rises and its pair is the one that runs out of reach.
+
+Two things in the logs, both of them in the numbers rather than in the mechanism the holds use:
+
+* **`reach 1.16` on a stance, `err` 14.8.** The stance wish (plant x minus the stroke's slide, plus the
+  lift and the holds) was never checked against `l1 + l2`. Once it is beyond the leg, it is not a
+  command: the servo straightens the leg onto its knee limit, `pin_foot` holds a foot the hull has
+  already left, and the hold's half of the couple is spent asking for a length the leg does not have.
+  The stroke is the part that does it - `stance_pull` is applied on top of a plant that may already sit
+  at `PLANT_MARGIN` - and it is also the part that can always be shorter.
+* **the arming bakes in a tilt.** The spawn places the hull *level* from its lowest point, so the arming
+  attitude is not a statement about the terrain. On the 12:51 rig the two pairs armed at `hip 44.7` and
+  `hip 25.6` over the ground on a 47.5-unit leg, and after a stand-down the *re-arm* took the hull at
+  `50.8`/`25.1` - one pair beyond its own leg, `short by 3.3`, passive from the first frame, then
+  `standing down: the hull climbed out of its legs' reach` and another arming two seconds later. The
+  pitch hold cannot correct any of that, because `pitch` is measured **from the arming angle**: the
+  tilt *is* the reference, so the couple asks for nothing and the rear-up is only ever the stroke's.
+
+Four changes, 146 tests:
+
+* **`pitch_reference` (`terrain`, the default / `arming`, the old behaviour).** The couple now measures
+  the hull against the line through its own **feet** (a least-squares fit over the four plants, taken
+  once at arming), so a hull that armed tilted has an error to correct instead of a pose to keep. On
+  flat ground with a level arming the two references are the same number, which is why this cannot
+  change the walks that already worked. The setup line prints both angles: `trot hull armed at -0.4
+  deg, the feet stand on a 2.7 deg line`, and the frame line prints `pitch` (the hold's error) next to
+  `tilt` (the raw angle since arming).
+* **`stance_wish`.** The wish is kept inside `REACH_MARGIN` of the hip: the hold's y offset gets its
+  length first, then the stroke gets what is left of the horizontal room at that height. The applied
+  hold is what the log prints, and ` REACH` marks the frames where something had to be taken back.
+* **the arming fits every leg.** `lower_hull_to_its_legs` still aims the *mean* at `ARM_EXTENSION`,
+  but it now also lowers until the **highest** hip is inside `PLANT_MARGIN` of its own leg - the only
+  lever a translation has on a tilted arming. The line now reports the spread and the highest hip, so
+  a hard drop at arming is explained rather than mysterious.
+* **`lead_sink` scales with the leg** like `lift`, `stance_grip_gap` and `foot_capture` (it is a
+  distance; on the 47.5-unit rig it was being applied at half size). `0` by default, so nothing moves.
+
+Logging, answering the handoff's diagnostic questions in the existing frame line rather than in a
+separate build: the hull tail gained `tilt` (angle since arming) and **`couple`** = the sum over the
+grounded stance legs of `hold x (hip_x - hull_x)`. The couple is meant to be a pure rotation, so a sum
+that does not cancel is a hold that is *translating* the hull - which is what "the two ends fight and
+the hull climbs" looks like in numbers.
+
+Watch in the next log:
+
+1. `trot hull armed at ... the feet stand on a ... deg line` - if the two differ by more than a couple of
+   degrees, that spawn was tilted and `pitch` should start at that difference and shrink as the couple
+   works. `pitch` wandering while `tilt` follows the terrain means the reference is doing its job.
+2. ` standing down: the hull tipped past the limit` should be gone; if the tilt still runs away, the log
+   will now say whether it ran away **while the couple was cancelling** (`couple` near 0 and `pitch`
+   growing = the stroke is winning) or **with the couple saturated** (` REACH` on the high legs = the
+   legs have no length left to give).
+3. ` REACH` on a normal walking stance means the stroke is over-driven for that rig: `stance_pull` (or
+   `stride`) is asking for more than the leg sweeps, which is also the "it is slow" item.
+
+Not changed, on purpose: `pitch_bias` (still `0`) is the intended lever for the *stroke's* steady rear-up
+once the couple can actually be delivered - the value to try is `0.10` (5.7 degrees nose-down into the
+walk, the sign that cancels a leading-end rear-up), and it is now worth trying because the hold is no
+longer spent on an unreachable wish. `pitch_gain`/`pitch_rate_gain` stay at the play values (1.0/3.0).
+
+146 tests, DLL `C83016CA...52CBD3E0` (618 496 B).
+
 ## Damage and failure
 Legs are ordinary damageable parts.
 A destroyed thigh/calf breaks its chain; the controller drops that chain and keeps the rest walking,

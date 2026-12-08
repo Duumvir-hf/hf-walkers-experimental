@@ -1,233 +1,70 @@
-# hf_walkers — the hull-tilt problem. Handoff for research (2026-12-08)
+# hf_walkers — the hull-tilt patch is BUILT, awaiting the play check (2026-12-08, after the 12:55 log)
 
-**Read this file, then `docs/PHASE4-GAIT.md` (the design log, authority, ~2100 lines, chronological;
-read the last 12 `###` sections). Do not trust `AGENTS.md` for state — the user says it is for other
-people's LLMs and it is stale.**
+**State: one build installed, not played. Read the last `###` of `docs/PHASE4-GAIT.md` (the authority)
+first; this file is the resume note.** `AGENTS.md` is stale on purpose (the user says it is for other
+people's LLMs).
 
-## The task this file is for
+## What was just built and installed
 
-Find and implement a fix for **one** defect: **while walking, the hull rotates about the pitch axis, its
-*leading* end rises, and the leading pair of legs is stretched until it is out of reach; from then on the
-walk degrades (legs out of reach, sometimes a somersault).**
+Branch `phase4-gait`. 146 tests (was 143). DLL `C83016CAE3E063A3B4401FC5D4C27722481C48B4DC6C4DB6F631245D52CBD3E0`
+(618 496 B), in `release\Modloader\mods\` and `163 Highfleet\Modloader\mods\` **not yet committed**.
 
-The user's statements (2026-12-08), in his words, are the ground truth for *what happens*:
+Four changes, all in `src/walk.rs` + one config key:
 
-* *"holding A tilts the hull clockwise, thus putting the legs out of reach"*;
-* *"holding D, the ship almost instantly tilted and put the front legs out of reach"*;
-* and the correction to this file: **"it's not the trailing, it's the leading pair. hold A = clockwise,
-  hold D = counter-clockwise."**
+| # | change | why (evidence) |
+|---|---|---|
+| 1 | `pitch_reference: "terrain"` (default) / `"arming"` — the couple now measures the hull against the **line through its own feet at arming** (`feet_line_angle`, weighted LSQ over the plants), not against its arming angle | the spawn places the hull *level* from its lowest point, so on broken/sloped ground the arming is tilted (12:51 log: hips **44.7 vs 25.6** over the ground, one on a 47.5-unit leg = 0.94; the next arming **50.8 vs 25.1**, one pair `short by 3.3` and passive from frame 0). With the tilt as the reference the couple asks for nothing and the rear-up is only the stroke's |
+| 2 | `stance_wish()` — the stance wish is clamped inside `REACH_MARGIN`(0.95); the **hold's y gets its length first**, the stroke gets the rest of the horizontal room | `reach 1.16` + `err 14.8` on a *stance* in the 12:51 log; the stroke is applied on top of a plant already at `PLANT_MARGIN`. An unreachable wish is not a command: the leg jams on its knee limit and the hold is spent asking for a length the leg does not have |
+| 3 | arming fits **every** leg: `lower_hull_to_its_legs` keeps the mean at `ARM_EXTENSION` **and** lowers until the highest hip is inside `PLANT_MARGIN` | same arming logs |
+| 4 | `lead_sink * leg_scale` | it is a distance; half-size on a 2x rig. `0` by default, nothing moves |
 
-So the invariant to design against:
+Logging (answers the handoff's diagnostic list in the existing frame line, no separate build):
+frame tail gained **`tilt`** (raw angle since arming) beside `pitch` (the hold's error) and
+**`couple`** = Σ `hold x (hip_x - hull_x)` over grounded stance legs (a non-cancelling sum = the hold
+is *translating* the hull, which is "the ends fight and the hull climbs"); legs print **` REACH`** when
+the wish had to be taken back; setup prints `trot hull armed at A deg, the feet stand on a B deg line:
+the pitch hold keeps ...`; the arming line now reports `spread` and the highest hip, and the
+`-> short by N` bug (a `{:.1}` applied to a `String`, printed `-> s`) is fixed.
 
-| key held | travel | hull rotation | the end that rises | the pair that loses the ground |
-|---|---|---|---|---|
-| **A** | towards `-x` | **clockwise** | the `-x` end | the pair at the `-x` end = **the leading pair** |
-| **D** | towards `+x` | **counter-clockwise** | the `+x` end | the pair at the `+x` end = **the leading pair** |
+## What the next log has to answer (in this order)
 
-In other words: **the leading end rear-up**, which is the same thing the design notes describe as inherent
-to the stroke ("the stroke's drive force sits at the feet, below the hull's centre, so the hull rears up at
-the leading end"). The failure is that the rear-up is not arrested and the leading legs run out of reach.
+1. `trot hull armed at A ... feet stand on a B deg line`: A != B by more than ~2 deg means the spawn was
+   tilted, and `pitch` should **start at that difference and shrink**. `pitch` drifting while `tilt`
+   follows the terrain = the reference works.
+2. `standing down: the hull tipped past the limit` gone? If the tilt still runs away, `couple` says why:
+   near 0 with `pitch` growing = the stroke wins; ` REACH` on the high legs = the legs have no length
+   left to give (then the lever is `stance_pull`/`stride`, not the gains).
+3. ` REACH` on an ordinary stance = the stroke is over-driven for that rig (also the "it is slow" item:
+   `stance_pull` 10.5 x scale 1.98 = 20.8 on top of plants at +-22 from the hip).
 
-**Sign trap, check this before coding anything keyed on "leading":** `pitch` is the hull's angle delta
-since arming, **positive = the `+x` end down**. So A (clockwise, the `-x` end up) is `pitch` **positive**,
-and D is `pitch` **negative**. And note that the mod derives "front" from the editor's front/back hip
-designation, which the user may have inverted on his rig — in the 04-55 log (walking toward `-x`) the pair
-that actually lost the ground was the mod's **front** (`+x`) pair, which under his labels would be the
-*leading* one only if his designation is mirrored. **Ask him which end of the model his editor calls the
-front before writing a rule that says "the leading pair".**
+## Do not repeat
 
+* `torque_scale` 10/12 and `servo_speed` 4: proven to buy lift, not speed (03:52 log).
+* A half couple is **not** dropped when a pair is airborne: that end's leg is already not commanded
+  (`passive`), so `max_rise` is the guard there. Considered and rejected this session.
+* The 04:55 somersault was read as "the two holds fight at the back end" — with `max_rise` +
+  `GROUND_LOST_LEGS` the hull now stands down instead.
 
-## Where the code is
+## Next levers, in order
 
-`D:\Desktop\asd\1 other\folders\AI funnies\hf_walkers` — branch `phase4-gait`, remote `experimental`
-(`Duumvir-hf/hf-walkers-experimental`), `origin` = public repo (untouched). Current: `0d1d78a`,
-143 tests, DLL `C2AE1A39205C0CECC49E37BC37B90BB05D8C8403C27B624E35C809577D52D35B` (613 888 B).
+1. **`pitch_bias 0.10`** (config only, still 0) — the documented, never-tested lever for the *stroke's*
+   steady rear-up: 5.7 deg nose-down into the walk. Now worth trying because the hold is no longer
+   spent on an unreachable wish. Sign check: `hold = pitch_gain*(pitch - bias*direction)`, so **positive
+   bias = nose down in the travel direction**, which opposes a leading-end rear-up on both keys.
+2. `pitch_gain`/`pitch_rate_gain` (play 1.0/3.0) only after (1).
+3. The real stride fix if ` REACH` is common: scale `stance_pull` down to what the leg sweeps
+   (`sqrt((0.95 R)^2 - drop^2) - |plant_x - hip_x|`), or plan plants with the stroke reserved.
+4. Arming: a **per-leg** placement (or a slow rotation) would remove the hard drop that change 3 can
+   cause on a badly tilted arming (12:51: 8 units in one frame, logged as `spread`).
 
-| file | owns |
-|---|---|
-| `src/walk.rs` | the trot: cycle, phases, plants, stroke, holds, the frame log, guards |
-| `src/gait.rs` | engine layer: IK, motors, struts, **`pin_foot`**, body/joint reads, `ground_under` |
-| `src/battle.rs` | spawn hook, `deploy_legs`, `shift_creature`, joint helpers, body walk |
-| `src/config.rs` | serde config (`deny_unknown_fields`), defaults, validation |
-| `src/terrain.rs` | `surface_at` (the walkable surface) and the flat-ground hook |
+## Traps still true
 
-Build/install (PowerShell):
-
-```powershell
-cd 'D:\Desktop\asd\1 other\folders\AI funnies\hf_walkers'
-cargo fmt; cargo test; cargo build --release
-Copy-Item target\release\hf_walkers.dll release\Modloader\mods\hf_walkers.dll -Force
-Copy-Item target\release\hf_walkers.dll 'D:\Desktop\asd\1 other\folders\AI funnies\163 Highfleet\Modloader\mods\hf_walkers.dll' -Force
-git push experimental HEAD:main
-```
-
-Test install **only**: `163 Highfleet` (never the real Steam folder). Logs:
-`163 Highfleet\Modloader\logs\Highfleetcracked_<date>.log`, one per launch, huge. Git writes progress to
-stderr so a PowerShell "failing" exit code usually means success. Ghidra MCP: `Highfleet.exe.unpacked.exe
-v1.163` (load the `ghidra-mcp` skill before the first call).
-
-## How the gait works (the part that matters here)
-
-The gait never commands joint angles. Each frame it computes a **foot point in world space (the "wish")**,
-solves the two-link IK, and drives the two revolute motors by a PD on the angle error.
-
-For a **stance** leg (`walk.rs::drive`):
-
-```text
-wish.x = plant.x - direction * slide            // the stroke: slides backwards at stance_pull per stance
-wish.y = plant.y - lift - correction - lead_sink
-```
-
-* `plant` is a fixed world point, pinned every frame: `gait::pin_foot(calf, foot_shift, plant)` **teleports
-  the calf** so the foot sits on the plant (capped `PIN_MAX_STEP = 1.0` u/frame); box2d's position
-  correction then drags the hull. The pin is **the actuator**.
-* `correction` comes from `walk.rs::stance_correction` — the **height and pitch hold**:
-
-```text
-hold        = pitch_gain * (pitch - pitch_bias * direction) + pitch_rate_gain * pitch_rate
-correction  = height_gain * rise + height_rate_gain * rise_rate
-            - clamp(hold, +-HOLD_PITCH_LIMIT=0.35 rad) * (hip_x - hull_x)
-if rise > max_rise { correction = correction.max(0.0) }        // the climb ceiling
-```
-
-* A **positive** correction moves the wish *above* the plant → the leg shortens → that end of the hull is
-  **pulled down**. Negative → below the plant → the leg lengthens → that end is **pushed up**. Measured
-  and confirmed; the doc comments in `walk.rs` were once inverted and have been fixed.
-* The pitch term is a **couple**: it scales with `hip_x - hull_x`, so the two ends get opposite signs. That
-  is the design's answer to the tilt, and it is the part that fails.
-
-## Rules the code enforces (do not break these; each was paid for with a play test)
-
-1. **The hull moves through the legs only.** Only two hull writes are allowed: the battle spawn placement
-   and the stance foot pin. No hull force, no hull velocity, no teleport to "fix" a tilt.
-2. **Holds act only through a foot on the ground** (`in_contact`: `ground - foot.y <= stance_grip_gap`,
-   scaled by `leg_scale`). With the foot in the air, a wish above/below the plant only folds the leg.
-3. **A stance whose plant is off the ground or out of reach goes `passive`**: no pin, no stroke, no hold.
-   Otherwise it throws the hull.
-4. **A plant must sit on the ground and take its height from its own x** (pairing one x with another x's
-   height put a foot 4 units in the air).
-5. **The pin is an impulse source**; a multi-unit plant snap flings the hull.
-6. **`y` points down.** `rise` = gap now minus gap at arming, positive = higher. `pitch` = hull angle delta
-   since arming, **positive = the `+x` end down**.
-
-## What is measured about the tilt (evidence, not hypothesis)
-
-All from `Highfleetcracked_*.log`, frame lines every `gait.log_interval` (0.1 s). The frame line format:
-
-```text
-trot <t> s walking dir <+-1>: | <i> stance|swing <corner> hip (x, y) a1 <deg> a2 <deg> j1 <deg> j2 <deg>
-  aim <deg>/<deg> foot (x, y) v (vx, vy) -> (tx, ty) err <u> clr <u>; thigh <raw>-><clamped>
-  calf <raw>-><clamped> hull <delta> reach <ratio> hold <u> [REST|CLAMP]
-  | ... 4 legs ...
-  | hull (x, y) v (vx, vy) angle <deg> pitch <deg> rise <u> ground <y> moved <x>
-```
-
-* **The holds do command the right couple.** 04-48 log at `pitch +5.9` (walking +x): front legs
-  `hold -3.7..-6.8` (push the front end up), back legs `hold +1.7..+5.6` (pull the back end down). Both
-  signs oppose the +5.9.
-* **They still lose.** That same run held `pitch +5.9` for 20 s. The pushes are ~4-7 units of *wish
-  height*, through legs whose stance geometry is already near its limit, at a rate the servo tracks to only
-  a few degrees.
-* **The failure is a two-stage collapse.** 04-55 log (walking toward `-x`, i.e. **A**): `rise` +4.4..+5.5,
-  `pitch` −5.7 → −8.9 — i.e. the `+x` end **up**, which is the leading end in the user's terms — while the
-  pair at that end is **cone-clipped every frame** (`thigh +73->+45`, `+105->+45`, 30-60 degrees of the
-  solved pose thrown away); then at 15.1 s one hip at that end is **25.5 above the ground on a 24.1-unit
-  leg** and the leg goes `passive (plant out of reach)`; the pitch then ran −10.6 → −33.7 in 0.8 s
-  (26 deg/s) and the hull somersaulted (`angle` 401 → 1183).
-* **Once one end has no grounded foot, the pitch is unrecoverable by construction.** The couple needs a
-  reaction at both ends; with only one pair grounded its correction degenerates into a pure upward push
-  (measured: `rise +6.8` but the back-left hold at **−1.0**, i.e. pushing that end up). The two holds are
-  then fighting and the hull climbs.
-* **The arming is level while the ground is not**, so one pair always starts at the extreme: e.g.
-  07-43 log back pair armed `hip 20.9 above the ground` (0.87 of reach, ~2 units of slack) against the
-  front pair's 17.2 (0.71). The pair with no slack is the one that dies first, and which pair that is
-  depends on the slope.
-* **Direction asymmetry has the same root.** Which pair leads depends on the key held, so a rig that armed
-  with one pair tight will fail in one direction and walk in the other: measured 07-26 log, **A 0.6 u/s
-  (steps in place) against D 3.9 u/s** on the same spawn.
-* **The stroke itself produces the pitch.** It drives at the feet, below the hull's centre of mass, so the
-  leading end rears. This is inherent to "hull moves through the legs".
-
-## What has already been tried (verdicts — do not repeat blindly)
-
-| change | verdict |
-|---|---|
-| `pitch_gain` 0.3 → 1.0, `pitch_rate_gain` 0 → 3.0 | helps, insufficient; the ramp continues at ~1 deg/s |
-| `HOLD_PITCH_LIMIT` bounds the term at 0.35 rad | prevents a wild wish; does not stop the ramp |
-| `pitch_bias` (lean into the walk) | **untested** — still 0.0 in the play config; documented as the intended fix for the rear-up |
-| `torque_scale` 4 → 10 (twice) | **zero speed, and converts the surplus into lift** (`rise` +6.9 in 5 s) |
-| `torque_scale` 12 + `servo_speed` 4 | nothing but thrash; user: "the ship is freaking out, AND it's not moving faster" |
-| `strut_hz` 1.0 → 6.0 | **wins speed** (+2.1 → 4.5 u/s) but the stiff strut winches the hull up until it leaves its legs; 3.0 is the compromise |
-| `max_rise` ceiling (holds may not lift an already-high hull) | stops the *lift*, cannot *reverse* it |
-| `thigh_cone_degrees` 45 (was 105) | the user wants it (thighs looked wrong at 90° down) but it **is** what stops the leg tracking when the hull is low/high — 30-60 deg of pose request is thrown away per frame |
-| arming height clamp (`ARM_EXTENSION` 0.74 via `shift_creature`) | fixes a bad arming, but teleports the hull when the arming is far off (6.7 units in one frame) |
-| plant guards (`landing_extends` 0.70, `landing_leads`, fold-free `plant_toward`) | **worked** — removed the "feet folded under the ship" and "walking in place" failures |
-| leg-length scaling of `lift`/`stance_grip_gap`/`foot_capture` | just added for the 47.5-unit-leg rig; untested |
-
-## The sharpest open questions, in the order I would attack them
-
-1. **The couple has no reaction when one end is airborne.** Any correction that needs a foot at the high
-   end cannot be applied. Options: (a) when a pair is passive, drop *both* halves of the pitch term so the
-   hull is never levered by half a couple; (b) express the pitch correction as a *push along the leg axis*
-   of the grounded pair (which is what a real leg can do); (c) hold the pitch by shortening/lengthening
-   both grounded legs equally instead of differentially.
-2. **The stroke rears the hull by design.** `pitch_bias` is the untried, documented lever and it is one
-   config value (radians, leaning the reference into the walk). Try it before anything structural.
-3. **The pin is the actuator and it is a teleport.** `gait.rs::pin_foot` moves the calf directly and lets
-   box2d drag the hull. The documented end state is a **real b2 distance joint to the ground**. A
-   legitimate constraint would both fix the foot slip measured at 0.81 (foot rides with the hull at soft
-   struts, see below) and remove the impulse that helps rotate the hull. This is the biggest single
-   structural improvement available; it is also the largest job.
-4. **The arming should be tilted to the terrain, not level.** Legal (spawn placement may write the hull)
-   and it removes the "one pair starts at the extremity" asymmetry that decides which direction fails.
-5. **Cone clipping at the stance limit.** With `thigh_cone 45` the solved stance pose is clipped 30-60°
-   when the hull is far from its arming height, and a clipped leg stops tracking (`err` grows, foot drags),
-   which is what converts "slightly tilted" into "leg out of reach". A cone expressed relative to the
-   *plant's* geometry (or the rest pose per plant) rather than the arming pose may be the real fix.
-
-## Numbers worth having before you start
-
-* Frame log is the only instrument; `err` on a stance is the stroke's own slide (~`stance_pull` by the end
-  of a stance) unless it is above that.
-* `reach` = `|hip - wish| / (l1 + l2)`. Above 1.0 the wish is beyond the leg. The gait plans plants at
-  `PLANT_MARGIN = 0.90` of reach to leave the holds room; `REACH_MARGIN = 0.95` is the hard limit.
-* Leg of the reference rig: `l1 11.8 + l2 12.3 = 24.1`; the big rig is `23.4 + 24.1 = 47.5`
-  (`scale = reach / REFERENCE_REACH(24)`, clamped 0.5-3.0).
-* Soft struts (1 Hz) leak the stroke into the leg: measured **foot/hip displacement ratio 0.81** — the foot
-  rides with the hull and the stroke does nothing. Stiff struts fix that and hoist the hull.
-* Hull mass is huge relative to a leg (~1.5 % of the hull); the leg cannot lift it, only lever it.
-
-## Installed play config (NOT in the repo; `163 Highfleet\Modloader\config\walkers.json`)
-
-`verbose_logging true`, `spawn_clearance 6.5`, `flat_ground true`, `ground_height_offset 13.0`,
-`deploy_gear_on_spawn true`, `free_leg_limits true`, `mass_per_leg_force 1250`, `capacity_exponent 0.5`,
-`lift_probe.enabled false`; `gait`: `enabled true`, A/D, `stride 19.0`, `period 4.0`, `duty 0.55`,
-`lift 8.0`, `torque_scale 4.0`, `strut_hz 3.0`, `stance_grip true`, `stance_grip_gap 2.0`,
-`foot_capture 1.5`, `draw_targets true`, `leading_step 1.15`, `trailing_step 0.4`, `stance_pull 10.5`,
-`stance_pin true`, `height_gain 0.6`, `height_rate_gain 3.0`, `pitch_gain 1.0`, `pitch_rate_gain 3.0`,
-`pitch_bias 0.0`, `max_rise 3.0`, `lead_sink 0.0`, `thigh_cone_degrees 45`, `calf_in 45`, `calf_out 75`,
-`log_interval 0.1`, `servo_gain 4.0`, `servo_speed 2.0`, `servo_damping 0.5`.
-
-The shipped `release\Modloader\config\walkers.json` is the disabled template and is parsed by a test.
-
-## If you prefer a diagnostic build
-
-The instrument that would settle the tilt question fastest, in `walk.rs::drive`/`tick`, one line per
-frame under `verbose_logging`:
-
-1. **Per stance leg**: the hold it actually received (`correction`), whether it was gated off
-   (`in_contact`), and the joint torque / motor speed the servo asked for vs got. Today the log prints the
-   wish offset only.
-2. **The couple's net**: sum over grounded legs of `correction * (hip_x - hull_x)` — a nonzero sum means the
-   hull is being *translated* by the pitch hold rather than rotated, which would explain why the ramp never
-   stops.
-3. **The hull's angular momentum budget**: `pitch`, `pitch_rate`, `rise`, `rise_rate` and the two foothold
-   x's, so the reaction can be computed offline.
-4. **Why a plant was re-anchored** with a direction tag (forward drift vs backward), because the log prints
-   only the first per leg (`replant_logged`), which has hidden a continuous slip feedback in the past.
-
-## Markers the user reads (use his words)
-
-**white = IK target (the wish)**, **amber = plant**, **green = foot**, **cyan cross = ground under the
-foot**. White trailing amber by up to `stance_pull` is by design (the stroke). Green far from white = the
-leg is not tracking. `REST` in the log = the leg holds the rest pose (only when passive).
+* The pin is the actuator (`pin_foot` teleports the calf, box2d drags the hull); a wish it cannot reach
+  reels the hull at whatever speed. That is why (2) exists.
+* `y` points down; `pitch` positive = the `+x` end down. The user's key sign: **A = clockwise = pitch
+  positive** (his edit to the handoff).
+* Which pair he calls "leading" is **not** established: the 04:55 log (walking -x) lost the mod's
+  **front (+x)** pair. Nothing in the new code depends on his labels — only `hip_x - hull_x` and the
+  feet line — so this is not a blocker.
+* Frame log, build/install and the test-install paths: unchanged from the previous handoff, plus
+  `cargo fmt` before every build. Never the real Steam folder.
