@@ -1942,6 +1942,26 @@ firing. If it is still short of 5 after that, the next lever is the stride itsel
 `stance_pull` (`stride 12` with `stance_pull 6.6` keeps the design's `stance_pull = duty * stride`), and
 `pitch_bias 0.10` is still untouched for the 5-11 degree lean the stroke produces.
 
+### Slowed to a 3-second cycle, to watch it (2026-12-08, diagnostic)
+
+Config only: installed `gait.period` **2.0 -> 3.0**, everything else untouched (`stride 10`, `duty 0.55`,
+`stance_pull 5.5`, `spawn_clearance 8`). The stance becomes 1.65 s and the swing 1.35 s, so the stroke
+now asks `5.5 / 1.65` = **3.33 u/s** (it was 5.0), and a cycle covers one stride in 3 s.
+
+That is deliberately *below* the 3.9 u/s the hull demonstrated in the 07:26 log, so this build should
+follow the stroke completely: `err` on a stance should stay small instead of climbing to the full 5.5,
+which is the cleanest test we have of whether the mechanics themselves are right, with the speed question
+parked.
+
+Also recorded for the next code change (user, 2026-12-08): the calf's "+-15" is **not** a tighter cone -
+it is a deadband on the parked aim. Inside 15 degrees of perpendicular the leg is not corrected toward
+perpendicular at all, so a placement that is a little short or long is free. The calf cone stays
+`calf_in 45` / `calf_out 75`.
+
+Watch in the next log: stance `err` small; `moved` climbing ~10 units per 3 s; whether the leg clipping
+drops at the slower cycle; and whether **A still steps in place** - the back pair is still armed at 0.87
+against the front pair's 0.71, which is the arming tilt, not the cycle.
+
 ## Damage and failure
 Legs are ordinary damageable parts.
 A destroyed thigh/calf breaks its chain; the controller drops that chain and keeps the rest walking,
