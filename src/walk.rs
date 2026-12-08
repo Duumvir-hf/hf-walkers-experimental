@@ -175,6 +175,8 @@ struct Walk {
     armed: bool,
     /// Every foot has reached its plant at least once; the cycle and the stroke wait for this.
     ready: bool,
+    /// The "armed but not walking" line was already printed for this run.
+    unready_logged: bool,
     elapsed: f32,
     last_log: f32,
     hull_start: Vec2,
@@ -481,6 +483,29 @@ pub(crate) fn tick(config: &'static config::Config, dt: f32) {
         });
         if walk.ready {
             log::info!("hf_walkers: trot walking: every foot is on its plant");
+        } else if walk.elapsed >= UNREADY_SECONDS && !walk.unready_logged {
+            // A trot that never latches is completely silent today, and that is exactly what "the legs
+            // did nothing" looks like from the outside: no stroke, no holds, the motors only reaching.
+            // 13:31 and 13:44 logs had four armings each and only two/one of them ever walking.
+            walk.unready_logged = true;
+            let mut off = 0_usize;
+            let mut worst = 0.0_f32;
+            for (leg, entry) in walk.legs.iter().zip(report.iter()) {
+                if entry.idle || entry.passive {
+                    continue;
+                }
+                let grip = settings.stance_grip_gap * leg_scale(leg.ik.l1 + leg.ik.l2);
+                if leg.gap > grip {
+                    off += 1;
+                    worst = worst.max(leg.gap);
+                }
+            }
+            log::info!(
+                "hf_walkers: trot armed for {:.1} s but not walking: {off} of {} feet are still off \
+                 their plants (worst {worst:.1} units away); the cycle and the stroke wait for them",
+                walk.elapsed,
+                walk.legs.len()
+            );
         }
     }
 
@@ -536,6 +561,8 @@ fn stand_down(walk: &Walk) {
 const ARM_SPEED_LIMIT: f32 = 1.0;
 /// How fast the hull may still be turning for the trot to arm, in radians per second.
 const ARM_RATE_LIMIT: f32 = 0.5;
+/// How long an armed trot may go without every foot on its plant before it says so, in game seconds.
+const UNREADY_SECONDS: f32 = 2.0;
 
 /// The hull is at rest: slow enough, and not turning, for its feet to be planted and trusted.
 fn at_rest(creature: usize) -> bool {
@@ -1752,13 +1779,26 @@ fn drive(
     leg.last_a2 = pose.a2;
 
     let torque = gait::leg_torque(leg.assembly.thigh) * settings.torque_scale;
+    // A stance whose foot is in the air must never *push* the hull: its wish is below the foot, so
+    // reaching for it **lengthens** the leg, and with the hip driven that reaction lifts the hull
+    // instead of dropping the foot (2026-12-08: the front half of a walker went 14 units up during the
+    // arming settle, its legs stretched forward with `clr` 4 -> 14, while the back pair held). The rest
+    // pose is not a reach, so it is allowed.
+    let pushing =
+        stance && !in_contact && !resting && target.y > live_foot.map_or(f32::NAN, |foot| foot.y);
     // The hip's motor is the only actuator whose reaction goes straight into the hull: the knee's
-    // reaction dies in the thigh/calf pair. So when the other end of the hull has no foot, the hip's
-    // torque is what turns the walking drive into a rotation, and it is released - gradually, because
-    // a torque that vanishes in one frame is a jolt of its own. It comes back the same way, so a leg
-    // that regains its partner resumes instead of snapping.
-    let wanted = if stance && !supported { 0.0 } else { 1.0 };
-    if settings.support_release_seconds > 0.0 && dt > 0.0 {
+    // reaction dies in the thigh/calf pair. So it is released while the other end of the hull has
+    // nothing that can stand (otherwise the torque that should drive the walk is a pure rotation over
+    // the pair that is left), and outright while this leg has to lower its foot onto a plant below it.
+    // The ramp is for the first case; the second carries nothing, so there is nothing to jolt.
+    let wanted = if (stance && !supported) || pushing {
+        0.0
+    } else {
+        1.0
+    };
+    if pushing {
+        leg.support = 0.0;
+    } else if settings.support_release_seconds > 0.0 && dt > 0.0 {
         leg.support = support_ramp(leg.support, wanted, dt, settings.support_release_seconds);
     } else {
         leg.support = 1.0;
@@ -1766,23 +1806,26 @@ fn drive(
     let hip_torque = torque * leg.support;
     let hip_rate = settings.servo_gain * thigh - settings.servo_damping * omega1;
     let knee_rate = settings.servo_gain * calf - settings.servo_damping * (omega2 - omega1);
-    // A stance whose foot is in the air must never *push* the hull: aiming at a plant below a foot that
-    // has not reached it lengthens the leg, and the reaction lifts the hull instead of dropping the
-    // foot (2026-12-08: the front half of a walker went 14 units up during the arming settle, its legs
-    // stretched forward with `clr` 4 -> 14, while the back pair held). Gravity brings the foot down;
-    // the servo takes over the moment it touches. The rest pose is not a reach, so it is allowed.
-    let pushing =
-        stance && !in_contact && !resting && target.y > live_foot.map_or(f32::NAN, |foot| foot.y);
     if resting {
         // The wish creeps (see `REST_SPEED`), so the servo's error is a frame's worth and the motor
         // never has to shove the hull: no torque share, no special speed.
         gait::drive_joint(leg.assembly.hip, hip_rate, hip_torque, settings.servo_speed);
         gait::drive_joint(leg.assembly.knee, knee_rate, torque, settings.servo_speed);
-    } else if passive || pushing {
+    } else if passive {
         // A stance with no terrain under its plant has nothing to push against; driving it toward
         // the plant only torques the hull around (the 16:44 log lifted it 12 units). Let it hang.
         gait::set_motor(leg.assembly.hip, 0.0, 0.0);
         gait::set_motor(leg.assembly.knee, 0.0, 0.0);
+    } else if pushing {
+        // The foot has to come **down** onto its plant, and the only way down is to unfold the leg. With
+        // the hip held it would lift the hull instead; with the hip free the knee can unfold the leg
+        // without a reaction on the hull, and the leg is carrying nothing, so there is nothing to lose.
+        // Turning both motors off (the old behaviour here) left the foot hanging: the strut length is
+        // re-synced every frame (`gait::servo`), so a leg cannot droop under its own weight, and the
+        // trot then never latched "every foot is on its plant" - 13:31 and 13:44 logs, four armings
+        // each, two and one of them ever walking, with one pair 4-20 units above the bricks.
+        gait::drive_joint(leg.assembly.hip, hip_rate, hip_torque, settings.servo_speed);
+        gait::drive_joint(leg.assembly.knee, knee_rate, torque, settings.servo_speed);
     } else if idle {
         // The joints are locked by their revolute limits; leave the motors off so nothing fights them.
         gait::set_motor(leg.assembly.hip, 0.0, 0.0);
@@ -1835,8 +1878,12 @@ fn drive(
     }
     leg.gap = gait::distance(report.foot, leg.plant);
 
-    // What the next frame's support test will see: this leg carried the hull, and on which end of it.
-    leg.held = stance && !passive && (in_contact || plant_grip || capture);
+    // What the next frame's support test will see: a stance leg whose plant is on the terrain and
+    // inside the leg's reach **can** carry the hull, whether or not its foot is on that plant this
+    // frame, and which end of the hull it stands on. Requiring contact here was wrong and cost a whole
+    // battle: a pair that was merely late (feet 4 units up, plants fine) released the pair that was
+    // standing, and then neither pair had a driven hip (13:44 log, 38 ` FREE` frames).
+    leg.held = stance && !passive && !idle;
     leg.held_plus = report.hip.x >= balance.hull_x;
     report.support = leg.support;
 
@@ -1961,6 +2008,7 @@ fn arm(creature: usize, settings: &config::Gait) -> Option<Walk> {
         settle: 0.0,
         armed: false,
         ready: false,
+        unready_logged: false,
         elapsed: 0.0,
         last_log: 0.0,
         hull_start: Vec2 { x: 0.0, y: 0.0 },
