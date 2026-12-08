@@ -2032,6 +2032,34 @@ Correction to an earlier note in this log: folding the knees **can** drive a str
 of reach there is fold down to about 0.5 left. The height hold cannot, but only because its reference is
 the *arming* pose, not the leg geometry. That is why the clamp is a placement change and not a gain.
 
+### The clamp was doing 1.4 units of real work, and the leading-knee lever (2026-12-08, 07:59 log)
+
+`Highfleetcracked_2026-12-08_07-59-03.log`, stride 14 / stance_pull 7.7 / period 3. User: the stride "feels
+pretty awesome" now, it still gains "like 2 units of distance per stride", and *"check the logs and report
+whether the hard clamp was doing anything"*.
+
+**The clamp was doing real work, and it was compensating the spawn placement.** It fired on both armings:
+
+```
+hull armed 19.3 over the ground (0.80 of its legs); lowered 1.4 to 17.8 (0.74) on 11 bodies
+hull armed 19.1 over the ground (0.79 of its legs); lowered 1.3 to 17.8 (0.74) on 11 bodies
+```
+
+So `spawn_clearance 8.0` put the hips at 0.79-0.80 of the legs and the clamp took them to 0.74, every single
+time - the band-aid was doing the job the clearance should have done. Fix: **`spawn_clearance` 8.0 -> 6.5**,
+so the placement itself lands near 0.74 and the clamp only catches edge cases, which is what it is for. (The
+proper version is to compute the spawn height from the legs' geometry in the spawn placement itself, where
+there is no IK yet; the clearance is the cheap stand-in until then.)
+
+New, and **inert by default**: `gait.lead_sink` (0.0). The user's "bend the walking direction's knee about
+10 degrees more by lifting the thigh" is the same thing as raising the **leading** stance leg's wish above
+its plant - a wish above the plant shortens the leg, which sinks that end of the hull and leaves the leg
+room to extend into the stride. 10 degrees of thigh on an 11.8-unit thigh is about **2.0 units of sink**, so
+`lead_sink: 2.0` is the value to try. It ships at 0 because the walk was working when it was added; the two
+effects it is meant to give (less rear-up, more stride room) are what to judge.
+
+143 tests, DLL `204841BA...FDEC11A` (613 376 B).
+
 ## Damage and failure
 Legs are ordinary damageable parts.
 A destroyed thigh/calf breaks its chain; the controller drops that chain and keeps the rest walking,

@@ -1376,9 +1376,20 @@ fn drive(
                 0.0
             };
             report_hold = correction;
+            // The leading end walks with its knee a touch more folded: a wish above its plant shortens
+            // that leg, which sinks that end of the hull and leaves the leg room to extend into the
+            // stride (see `Gait::lead_sink`; `0` is the untouched stance).
+            let sink = if leg
+                .corner
+                .is_some_and(|corner| corner.leads(direction * forward))
+            {
+                settings.lead_sink
+            } else {
+                0.0
+            };
             Vec2 {
                 x: leg.plant.x - direction * leg.slide,
-                y: leg.plant.y - lift - correction,
+                y: leg.plant.y - lift - correction - sink,
             }
         } else {
             leg.slide = 0.0;

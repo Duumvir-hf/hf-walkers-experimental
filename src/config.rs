@@ -60,6 +60,7 @@
 //!     "height_gain": 0.6,
 //!     "height_rate_gain": 1.0,
 //!     "max_rise": 3.0,
+//!     "lead_sink": 0.0,
 //!     "pitch_gain": 0.30,
 //!     "pitch_rate_gain": 0.5,
 //!     "pitch_bias": 0.0,
@@ -429,7 +430,7 @@ pub(crate) struct Gait {
     /// reach (`l1 + l2`).
     ///
     /// With the foot pinned, raising the target shortens the leg: the calf folds inwards, the thigh
-    /// lifts, and the hull is pulled *toward the planted foot* — forward for a leading foot but
+    /// lifts, and the hull is pulled *toward the planted foot* вЂ” forward for a leading foot but
     /// backward for a trailing one, and always downward. It is a squat, not a stroke: on 2026-12-07 a
     /// wish raised 4.4 units lowered the hull 12. Kept for rigs that want to load a stance; `0` is
     /// the default.
@@ -466,6 +467,14 @@ pub(crate) struct Gait {
     /// hull - the stroke and the pin still work - so the trot also stands down once the ground falls
     /// out of the legs' reach (`GROUND_LOST_LEGS`). `0` allows no lift at all above the arming height.
     pub(crate) max_rise: f32,
+    /// How far a **leading** stance leg's wish is raised above its plant, in game units.
+    ///
+    /// A wish above the plant shortens the leg, so this sinks the end of the hull that is walking
+    /// forward and gives that leg room to extend into its stride. It is the "bend the leading knee more
+    /// by lifting the thigh" the user asked for on 2026-12-08, expressed as what the gait actually
+    /// commands: 10 degrees of thigh on an 11.8-unit thigh is about 2 units of sink. `0` leaves the stance
+    /// exactly as it was, which is why it ships at `0`: the walk was working when it was added.
+    pub(crate) lead_sink: f32,
     /// How strongly a stance leg's target moves to cancel the hull's pitch, in game units of target
     /// height per radian per unit of the hip's distance from the hull's centre.
     ///
@@ -527,6 +536,7 @@ impl Default for Gait {
             height_gain: 0.6,
             height_rate_gain: 0.0,
             max_rise: 3.0,
+            lead_sink: 0.0,
             pitch_gain: 0.30,
             pitch_rate_gain: 0.5,
             pitch_bias: 0.0,
@@ -843,6 +853,7 @@ impl Config {
                 ("height_gain", self.gait.height_gain),
                 ("height_rate_gain", self.gait.height_rate_gain),
                 ("max_rise", self.gait.max_rise),
+                ("lead_sink", self.gait.lead_sink),
                 ("pitch_gain", self.gait.pitch_gain),
                 ("pitch_rate_gain", self.gait.pitch_rate_gain),
             ] {
