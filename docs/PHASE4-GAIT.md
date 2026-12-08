@@ -1464,6 +1464,50 @@ What the next check must answer:
    `landed N short`), so its stance starts with no forward reach. That is the next lever
    (`trailing_step`, or refusing a landing that short), not the servo.
 
+### The holds let go when a foot slid off its plant (2026-12-08, 02:56 log)
+
+`Highfleetcracked_2026-12-08_02-56-27.log` (build `00481224…`, `walkersmall2`, one 19.5 s episode with
+**A** held, downhill: the ground under the hull went 175.0 -> 178.8 while the hull itself went 151.2 ->
+144.2). The user: *"the hull still rolls clockwise when holding A. at some point it reaches critical
+mass and the legs bend extremely unnaturally, and thus cannot plant their foot at the wish position
+(white square)."*
+
+The log says exactly that, and the cause is one gate:
+
+* `pitch` rampmed `+2 -> +11` and `rise` `-5 -> +10.5`; the leading (back) pair first hit `reach 0.95 ->
+  0.99`, then went `passive (plant out of reach)` at 17.4 s and 17.9 s, and the hull hung from the
+  front pair with `pitch` swinging `+11 -> -9 -> +11`.
+* **Before** that, while all four feet were still down, the per-leg log already showed the hole:
+  `clr 0.1` (**the foot is on the bricks**), `err 4.9 -> 6.6` and `hold +0.0` (**the holds are off**),
+  with `CLAMP` on almost every frame and `reach` climbing `0.91 -> 0.95 -> 0.99`.
+  `engaged` was `leg.gap <= stance_grip_gap`, i.e. "near its **plant**", and the same test gated the
+  pin and the stroke, so a foot that slid behind its anchor lost the pin, the stroke and both holds at
+  once. Nothing was left that could pull the hull back down, and the hull rode up over its stance legs
+  (the compass effect) until no leg could reach the ground.
+* With no contact the passive legs hung limp: `calf +143 -> +70` clamped, the knee at `a2 -186`, and
+  the feet 15-34 units from their targets - the "unnatural bend" and the empty white squares.
+
+Changes in this build (135 tests):
+
+* **The holds are gated on contact, not on the anchor** (`in_contact` = the foot is within
+  `stance_grip_gap` of the ground). The stroke keeps the anchor gate (`on_anchor`), because a target
+  sliding away from a foot that has already drifted would yank the hull.
+* **`drifted_plant` re-takes the anchor at the foot** when a stance foot is on the ground and more than
+  `foot_capture` from its plant, and the stroke restarts from there, so a drifting foot is pinned,
+  stroked and held again instead of being abandoned. Logged with the other two repairs
+  (`plant re-anchored at its foot ...`).
+* No config change. `height_gain` stays 0.6: with the holds now reaching every grounded foot the
+  authority is what it was meant to be.
+
+What the next check must answer:
+
+1. Holding A on a slope: does the pitch stay inside a few degrees, and does `rise` come back to 0
+   instead of climbing to +10?
+2. Any `plant re-anchored at its foot` line, and whether the leg keeps `clr ~0` afterwards instead of
+   going `passive`.
+3. Do the knees stay out of their fold limit (`calf +70` clipping with the foot in the air)?
+
+
 
 ## Damage and failure
 
