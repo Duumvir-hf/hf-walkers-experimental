@@ -1,8 +1,48 @@
-# hf_walkers — the hull-tilt patch is BUILT, awaiting the play check (2026-12-08, after the 12:55 log)
+# hf_walkers — the tilt patch #2 is BUILT, awaiting the play check (2026-12-08, after the play check of #1)
 
-**State: one build installed, not played. Read the last `###` of `docs/PHASE4-GAIT.md` (the authority)
-first; this file is the resume note.** `AGENTS.md` is stale on purpose (the user says it is for other
-people's LLMs).
+**State: one build installed, not played (it supersedes the build below). Read the last two `###` of
+`docs/PHASE4-GAIT.md` (the authority) first; this file is the resume note.** `AGENTS.md` is stale on
+purpose (the user says it is for other people's LLMs).
+
+## Play check of patch #1 (the user's words)
+
+*"towards the end of the engagement, the ship was tilting clockwise (i held A). it seems to reach critical
+mass much less."* So: `pitch_reference terrain` + `stance_wish` + the arming fit did not stop the tilt,
+but the catastrophe (out-of-reach pair, somersault) is much rarer. He then asked whether the **hip** has a
+motor and suggested releasing it when the other end cannot reach the ground.
+
+## Patch #2 (which is what is installed now)
+
+The actuator chain, from the code: **hip = b2 revolute motor, knee = b2 revolute motor, foot = NO motor**
+(`pin_foot` is a position write on the calf + a velocity freeze), plus two strut distance joints whose
+`frequency` and length are servoed. The hip is the only actuator whose torque reacts on the hull.
+
+* **`support_release_seconds` (0.25, `0` = off):** a stance leg whose opposite end carried nothing on the
+  last frame ramps its **hip** torque to 0 over that time and back the same way. Knee torque is untouched.
+  Only stance legs; the single-leg diagnosis (`active_leg >= 0`) always keeps full torque.
+  `leg.held` / `leg.held_plus` carry the last frame's test (`stance && !passive && (in_contact ||
+  plant_grip || capture)`, plus which side of the hull). `. FREE` in the frame line.
+* **`pitch_bias 0.1`** in the installed config (was 0): the steady-rear-up lever, applied together with the
+  release on purpose - the release only acts once an end is airborne, the bias acts while both are down.
+  5.7 deg leading-end-down; revert to `0.0` to separate the two.
+
+DLL `301598DDCCEDE3A71FE7DD6775E7FE38A44D1AE8081D83E27529473CC5414361` (620 032 B), 147 tests,
+`release\Modloader\mods\` + `163 Highfleet\Modloader\mods\`, not committed yet at the time of writing.
+Installed config delta vs the previous check: `support_release_seconds 0.25` added, `pitch_bias 0.0 ->
+0.1`; `pitch_reference` stays `terrain`.
+
+## What the next log has to answer
+
+1. `. FREE` - does it appear when a pair loses the ground, and does the hull **come back down** instead of
+   levering over? If the ship goes limp at every hiccup: raise `support_release_seconds` or set it 0.
+2. Is the *steady* clockwise creep gone with `pitch_bias 0.1`? (5.7 deg is the whole lean; the observed
+   pivot in the 12:52 log was ~2.4 deg/s against a 2.7 deg feet line, so 0.1 rad should more than cover it.)
+3. ` pitch` vs ` tilt` in the frame tail, and ` couple`: near 0 with `pitch` growing = the stroke wins;
+   ` REACH` on the high legs = no length left (then `stance_pull`/`stride`, not gains).
+
+## Previous handoff content (still valid context)
+
+**Patch #1: the build the play check above was for.**
 
 ## What was just built and installed
 
@@ -47,15 +87,15 @@ the pitch hold keeps ...`; the arming line now reports `spread` and the highest 
 
 ## Next levers, in order
 
-1. **`pitch_bias 0.10`** (config only, still 0) — the documented, never-tested lever for the *stroke's*
-   steady rear-up: 5.7 deg nose-down into the walk. Now worth trying because the hold is no longer
-   spent on an unreachable wish. Sign check: `hold = pitch_gain*(pitch - bias*direction)`, so **positive
-   bias = nose down in the travel direction**, which opposes a leading-end rear-up on both keys.
-2. `pitch_gain`/`pitch_rate_gain` (play 1.0/3.0) only after (1).
-3. The real stride fix if ` REACH` is common: scale `stance_pull` down to what the leg sweeps
+1. **`support_release_seconds`** (0.25): the release is a torque-vs-rotation trade. Shorter = the tilt is
+   caught sooner but the hull is dropped harder; longer = smoother and the tilt has more time. `0` off.
+2. **`pitch_bias`** (0.1 installed): the steady rear-up. `0.15` if the creep is still there, `0.05` if the
+   ship walks visibly nose-down.
+3. `pitch_gain`/`pitch_rate_gain` (play 1.0/3.0) only after those two.
+4. The stride fix if ` REACH` is common: scale `stance_pull` down to what the leg sweeps
    (`sqrt((0.95 R)^2 - drop^2) - |plant_x - hip_x|`), or plan plants with the stroke reserved.
-4. Arming: a **per-leg** placement (or a slow rotation) would remove the hard drop that change 3 can
-   cause on a badly tilted arming (12:51: 8 units in one frame, logged as `spread`).
+5. Arming: a **per-leg** placement (or a slow rotation) would remove the hard drop from the
+   highest-hip rule (12:51: 8 units in one frame, logged as `spread`).
 
 ## Traps still true
 

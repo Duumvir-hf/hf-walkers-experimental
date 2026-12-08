@@ -2152,6 +2152,45 @@ longer spent on an unreachable wish. `pitch_gain`/`pitch_rate_gain` stay at the 
 
 146 tests, DLL `C83016CA...52CBD3E0` (618 496 B).
 
+### The hip is a motor, and its reaction is the rear-up (2026-12-08, play check of the build above)
+
+User on the pre-release build, after walking A and D on the big-leg rig: *"towards the end of the
+engagement, the ship was tilting clockwise (i held A). it seems to reach critical mass much less."*
+Then the question that names the mechanism: **"does the hip joint have a servo/motor? ... i recommend you
+make it release tension gradually (but quickly) when the other side's legs can't reach the ground."**
+
+The actuator chain, read from the code: a leg is **four** actuators. `gait::drive_joint` sets a b2
+revolute motor on the **hip** (`Joint_SetMotor`, speed + max torque) and one on the **knee**; the two
+struts are distance joints whose b2 `frequency` is written (`set_strut_frequency`) and whose length is
+re-synced every frame (`Link_UpdateDistance`). The **foot has no motor at all**: `pin_foot` is a position
+write on the calf body plus a velocity freeze.
+
+That settles the sign question: the hip's motor torque is applied between the **hull and the thigh**, so
+it is the only actuator whose reaction goes straight into the hull (the knee's dies in the thigh/calf
+pair, and the pin drags the hull only through whatever the joints allow). While both ends have feet, the
+stroke's reaction is a drive force and the opposite pair takes its share up through the pitch couple.
+With one end airborne there is no second half: the very same torque is a pure rotation on the hull over
+the pair that is left. That is the 04:55 chain (front pair passive at `reach 1.53`, then `angle` -10.6 ->
+-33.7 in 0.8 s) and it is what "clockwise while holding A" is, seen from the other side.
+
+`support_release_seconds` (0.25 s, `0` = never): a stance leg whose **opposite end** has no carried leg
+ramps its hip torque down to zero over that time, and back up the same way when the end regains a foot.
+The knee keeps its torque (the leg has to keep its shape and finish its swing), and only stance legs are
+released. The test is `stance && !passive && (in_contact || plant_grip || capture)` remembered per leg
+with the side of the hull it stands on, so it is one frame behind and cannot chatter into a release.
+
+Also shipped in the play config, this time as a **tuning pair** with the release: **`pitch_bias 0.1`**
+(5.7 degrees leading-end-down into the walk), the documented lever for the *steady* rear-up that the
+release cannot answer - the release only acts once an end is already off the ground, and the user's
+"it still creeps clockwise" is the stroke winning while both pairs are down.
+
+147 tests, DLL `301598DD...414361` (620 032 B).
+
+Watch in the next log: ` FREE` on a leg means its hip is being released (the other end reported nothing
+carried on the last frame); the release line in the setup line says the time constant. If the ship goes
+**limp** at every hiccup, raise `support_release_seconds` (a longer ramp means the condition must persist
+before the torque is gone) or set `0`; if it still goes over, `pitch_bias 0.15` before any gain.
+
 ## Damage and failure
 Legs are ordinary damageable parts.
 A destroyed thigh/calf breaks its chain; the controller drops that chain and keeps the rest walking,
