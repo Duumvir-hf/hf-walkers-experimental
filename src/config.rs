@@ -59,6 +59,7 @@
 //!     "stance_pin": true,
 //!     "height_gain": 0.6,
 //!     "height_rate_gain": 1.0,
+//!     "max_rise": 3.0,
 //!     "pitch_gain": 0.30,
 //!     "pitch_rate_gain": 0.5,
 //!     "pitch_bias": 0.0,
@@ -453,6 +454,18 @@ pub(crate) struct Gait {
     /// height hold's D term, as `pitch_rate_gain` is the pitch hold's. `0` leaves the height hold as
     /// it was.
     pub(crate) height_rate_gain: f32,
+    /// How far the hull may rise above its arming height before the holds stop pushing it up, in game
+    /// units.
+    ///
+    /// The two holds share one wish per foot, so their corrections can disagree: a hull that is
+    /// already high, and also pitching its nose up, gets a *below-the-plant* wish at the rear from the
+    /// pitch term (which pushes that end up) that cancels the height term's pull down. Measured
+    /// 2026-12-08: `rise +6.8` with the back-left hold at `-1.0`. Above this ceiling a negative
+    /// correction is dropped, so a hull that is too high is only ever pulled down; the pitch couple
+    /// loses its lifting half instead of winning over the height hold. It is not a hard clamp on the
+    /// hull - the stroke and the pin still work - so the trot also stands down once the ground falls
+    /// out of the legs' reach (`GROUND_LOST_LEGS`). `0` allows no lift at all above the arming height.
+    pub(crate) max_rise: f32,
     /// How strongly a stance leg's target moves to cancel the hull's pitch, in game units of target
     /// height per radian per unit of the hip's distance from the hull's centre.
     ///
@@ -513,6 +526,7 @@ impl Default for Gait {
             stance_pin: true,
             height_gain: 0.6,
             height_rate_gain: 0.0,
+            max_rise: 3.0,
             pitch_gain: 0.30,
             pitch_rate_gain: 0.5,
             pitch_bias: 0.0,
@@ -828,6 +842,7 @@ impl Config {
             for (field, value) in [
                 ("height_gain", self.gait.height_gain),
                 ("height_rate_gain", self.gait.height_rate_gain),
+                ("max_rise", self.gait.max_rise),
                 ("pitch_gain", self.gait.pitch_gain),
                 ("pitch_rate_gain", self.gait.pitch_rate_gain),
             ] {

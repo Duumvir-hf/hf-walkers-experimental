@@ -1809,8 +1809,34 @@ So the sequence is: arming a little high -> sink into the bricks -> overshoot up
 climb while cone-clipped -> the ground leaves the legs' reach -> the front pair dies -> the pitch runs
 away -> tip.
 
-## Damage and failure
+### The climb is bounded, and the trot gives up instead of going over (2026-12-08, build after the 04:55 log)
 
+Two changes, both aimed at the somersault above. 140 tests, DLL `362DCC34...E0E3F14D` (609 280 B).
+
+* **`gait.max_rise` (default 3.0).** Above it a stance's correction is never allowed to be negative,
+  i.e. the pitch couple keeps its downward half and loses its lifting half. The failing frame had
+  `rise +6.8`, the height term asking `+4.1` and the saturated pitch term taking `5.7` back, so the wish
+  landed *below* the plant and pushed that end of the hull **up** while the whole hull was already out
+  of its stance. It is not a clamp on the hull - the stroke and the pin still work - it only stops the
+  holds from adding lift to a hull that is already high. Below the ceiling the couple is untouched, so
+  a hull that is low or level still gets both halves.
+* **`GROUND_LOST_LEGS` = 2.** A leg whose own ground is further below its hip than `l1 + l2` cannot
+  stand anywhere on it, so every repair is guaranteed to fail. Two such legs and the trot stands down
+  with `the hull climbed out of its legs' reach` while it is still upright, instead of running the pitch
+  to the 34-degree guard and over. One is routine (the 04:48 walk had 15 such leg-frames in 34 s and
+  carried on).
+
+Fixed in passing: the `stance_correction` doc had the two wish directions swapped ("below the plant
+shortens the leg"); the code, the log legend and the `height_gain` doc all say the opposite - a wish
+**above** the plant shortens the leg and pulls that end down.
+
+To look for in the next log: no `standing down: the hull tipped past the limit`; if the climb happens
+again it must stop as `the hull climbed out of its legs' reach`, and `rise` should sit under ~+3 for the
+whole walk. A `rise` above 3 with the holds still at `hold +0` on the high legs is the ceiling doing its
+job, not a fault. If the hull now walks *nose up while pinned high* (the couple half missing), the next
+lever is the climb itself, not the ceiling.
+
+## Damage and failure
 Legs are ordinary damageable parts.
 A destroyed thigh/calf breaks its chain; the controller drops that chain and keeps the rest walking,
 and the hull may sag.

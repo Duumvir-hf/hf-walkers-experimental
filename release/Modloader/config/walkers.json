@@ -55,6 +55,7 @@
     "stance_pin": true,
     "height_gain": 0.6,
     "height_rate_gain": 1.0,
+    "max_rise": 3.0,
     "pitch_gain": 0.45,
     "pitch_rate_gain": 0.5,
     "pitch_bias": 0.0,

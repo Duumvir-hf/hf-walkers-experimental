@@ -71,6 +71,13 @@ const IDLE_LOCK: f32 = 0.05;
 const STALE_PLANT: f32 = 200.0;
 /// Stop walking when the hull has tipped this far (radians) from how it started.
 const TIP_LIMIT: f32 = 0.6;
+/// How many legs must have lost the ground under them before the trot stands down.
+///
+/// One is routine: a hull that is high, or on a step, has a single leg out of reach for part of a
+/// stance and re-plants it (2026-12-08, the 04:48 walk: 15 such leg-frames in 34 s and no trouble).
+/// Two is a hull its legs can no longer hold up: it is either already over, or about to rear, and the
+/// leg repairs cannot help because no point on that ground is standable at all.
+const GROUND_LOST_LEGS: usize = 2;
 /// A hull or hip this far above the terrain is in the air, not standing on it.
 const AIRBORNE_GAP: f32 = 100.0;
 /// The leg reach the authored distances are scaled from (the default rig's `l1 + l2`).
@@ -415,10 +422,13 @@ pub(crate) fn tick(config: &'static config::Config, dt: f32) {
         .iter()
         .any(|leg| leg.error.is_finite() && leg.error > STALE_PLANT);
     let tipped = hull_delta.abs() > TIP_LIMIT;
-    if stale || tipped {
+    let lost = ground_lost_legs(&report) >= GROUND_LOST_LEGS;
+    if stale || tipped || lost {
         log::info!(
             "hf_walkers: trot standing down: {}",
-            if tipped {
+            if lost {
+                "the hull climbed out of its legs' reach"
+            } else if tipped {
                 "the hull tipped past the limit"
             } else {
                 "the plants are in a different scene"
@@ -427,6 +437,11 @@ pub(crate) fn tick(config: &'static config::Config, dt: f32) {
         stand_down(walk);
         *run = None;
     }
+}
+
+/// How many legs this frame have their ground further below the hip than the leg is long.
+fn ground_lost_legs(report: &[Report]) -> usize {
+    report.iter().filter(|leg| leg.ground_lost).count()
 }
 
 /// Stops every motor of the trot, but only for legs that are still live.
@@ -823,8 +838,8 @@ struct Balance {
 /// rears it up at the leading end (`+23` degrees in two) until the trailing legs lose the ground. Both
 /// errors are corrected with the only lever a stance leg has — where it wants its foot:
 ///
-/// * a wish **below** the plant shortens the leg, so the hull is pulled back down onto its feet;
-/// * a wish **above** the plant lengthens it, so that end of the hull is pushed up.
+/// * a wish **above** the plant shortens the leg, so the hull is pulled back down onto its feet;
+/// * a wish **below** the plant lengthens it, so that end of the hull is pushed up.
 ///
 /// The pitch term scales with the hip's distance from the hull's centre, so the two ends correct in
 /// opposite directions and the correction is a pure couple. A positive `pitch` tips the hull's `+x`
@@ -839,6 +854,9 @@ struct Balance {
 /// * `pitch_bias` is the lean into the walk: the couple ramps the angle whatever the gain is, so a
 ///   walking hull holds `pitch_bias` *nose down* in the direction it walks (the sign that makes the
 ///   leading end lead) and only the residual has to be corrected.
+///
+/// Above `max_rise` the correction is never allowed to be negative, i.e. the couple keeps its
+/// downward half and loses its lifting half: see [`config::Gait::max_rise`].
 fn stance_correction(
     settings: &config::Gait,
     balance: Balance,
@@ -849,8 +867,15 @@ fn stance_correction(
 ) -> f32 {
     let hold = settings.pitch_gain * (pitch - settings.pitch_bias * direction)
         + settings.pitch_rate_gain * pitch_rate;
-    settings.height_gain * balance.rise + settings.height_rate_gain * balance.rise_rate
-        - hold.clamp(-HOLD_PITCH_LIMIT, HOLD_PITCH_LIMIT) * (hip_x - balance.hull_x)
+    let correction = settings.height_gain * balance.rise
+        + settings.height_rate_gain * balance.rise_rate
+        - hold.clamp(-HOLD_PITCH_LIMIT, HOLD_PITCH_LIMIT) * (hip_x - balance.hull_x);
+
+    if balance.rise > settings.max_rise {
+        correction.max(0.0)
+    } else {
+        correction
+    }
 }
 
 /// Where a stance that has just begun must hold its foot.
@@ -919,6 +944,8 @@ struct Report {
     passive: bool,
     /// Why the leg is passive (`None` when it is driven).
     passive_reason: Option<&'static str>,
+    /// The ground under this leg's plant is further below the hip than the leg is long.
+    ground_lost: bool,
     /// The leg is left exactly as the gear deployed it (the single-leg diagnosis).
     idle: bool,
     foot: Vec2,
@@ -1111,6 +1138,13 @@ fn drive(
     let hip_now = gait::hip_point(leg.assembly).unwrap_or(leg.plant);
     let reach_now = leg.ik.l1 + leg.ik.l2;
     let in_reach = reach_now > 0.0 && gait::distance(hip_now, leg.plant) <= reach_now;
+    // The ground under the plant can sit further below the hip than the leg is long, and then **no**
+    // point on it is standable: that is a hull that has climbed out of its legs, not a leg that is
+    // merely late, and every repair in this function is guaranteed to fail (2026-12-08: hip 25.5 over
+    // a 24.1 leg, both front legs lost the ground, and the nose-up pitch ran away into a somersault).
+    // Two such legs end the walk (`GROUND_LOST_LEGS`).
+    let ground_lost =
+        reach_now > 0.0 && plant_ground.is_finite() && plant_ground - hip_now.y > reach_now;
     let planted = on_terrain && in_reach;
     let passive_reason = if !stance {
         None
@@ -1214,6 +1248,7 @@ fn drive(
         stance,
         passive,
         passive_reason,
+        ground_lost,
         target,
         hold: report_hold,
         phase,
@@ -2044,6 +2079,57 @@ mod tests {
         assert!((stance_correction(&settings, level, 1.0, 0.0, 1.0, 10.0) + capped).abs() < 1e-5);
         let working = stance_correction(&settings, level, 0.05, 0.0, 1.0, 10.0);
         assert!((working + 0.5).abs() < 1e-5, "{working}");
+    }
+
+    #[test]
+    fn a_hull_above_its_ceiling_is_only_ever_pulled_down() {
+        let settings = config::Gait {
+            height_gain: 0.6,
+            pitch_gain: 1.0,
+            pitch_rate_gain: 3.0,
+            max_rise: 3.0,
+            ..Default::default()
+        };
+        let mut free = settings.clone();
+        free.max_rise = 1000.0;
+
+        // The 2026-12-08 04:55 frame that started the somersault, on the back-left leg: `rise +6.8`,
+        // pitch -8.3 degrees and falling at 9 degrees a second. The pitch term alone asks -5.7 there,
+        // which cancels the height hold's +4.1 and lands the wish below the plant: a hull that is
+        // already out of its stance gets pushed higher by the leg meant to hold it.
+        let high = Balance {
+            rise: 6.8,
+            rise_rate: 0.0,
+            hull_x: 0.0,
+        };
+        let lifting = stance_correction(&free, high, -0.145, -0.156, 1.0, -16.4);
+        assert!(lifting < -1.0, "{lifting}");
+        assert!(
+            stance_correction(&settings, high, -0.145, -0.156, 1.0, -16.4) >= 0.0,
+            "the lifting half must be dropped above the ceiling"
+        );
+
+        // Below the ceiling the couple keeps both halves: that is the correction that holds a walking
+        // hull level, and taking it away would make the gait nose down instead.
+        let level = Balance { rise: 1.0, ..high };
+        assert!(stance_correction(&settings, level, -0.145, -0.156, 1.0, -16.4) < 0.0);
+        assert!(stance_correction(&settings, level, -0.145, -0.156, 1.0, 16.4) > 0.0);
+    }
+
+    #[test]
+    fn two_legs_without_their_ground_end_the_walk() {
+        let mut report = vec![Report::default(); 4];
+
+        // One leg out of reach is routine: it re-plants, and the other three carry the hull.
+        report[2].ground_lost = true;
+        assert_eq!(ground_lost_legs(&report), 1);
+        assert!(ground_lost_legs(&report) < GROUND_LOST_LEGS);
+
+        // Two means no point on the ground under either hip is standable: the hull has climbed out of
+        // its legs and standing down is the only way to keep it upright.
+        report[3].ground_lost = true;
+        assert_eq!(ground_lost_legs(&report), 2);
+        assert!(ground_lost_legs(&report) >= GROUND_LOST_LEGS);
     }
 
     #[test]
