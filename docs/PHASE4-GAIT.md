@@ -1418,6 +1418,52 @@ What the next check must answer:
 4. Does the leading pair keep contact for the whole stance (`clr` near 0) instead of ending
    `passive (plant out of reach)`?
 
+### The plants paired one x with another x's height (2026-12-08, 02:43 log)
+
+`Highfleetcracked_2026-12-08_02-43-18.log` (build `23C770C6…`, `walkersmall2`, 478 frames, two walking
+episodes). **The pitch is fixed**: `pitch` never left `-5.1 .. +6.8` (it was -33.7 before), `rise`
+stayed inside `-6.2 .. +1.4`, no `standing down`, no `re-planted` line, and idle is dead still after a
+1-2 s settle (identical `moved`/`pitch`/`rise` to the decimal for 11 s). Walking is 2.5 u/s on the
+first episode and **5.3 u/s** (the config's own 5) on the second.
+
+Two faults, both found in this log:
+
+1. **A plant's height came from a different x than its own.** `plant_at` clamps a step *along the
+   ground* but keeps the height it sampled at the **far** x, so on this stepped arena (the feet measure
+   brick tops 2-3 units apart, and 174.6 at x1320 up to 188.5 at x1420) a shortened step landed on the
+   wrong brick. At 40.0-41.0 s the front-left plant sat 4.3 above the terrain under its own x, so
+   `landed_plant` refused the landing, `on_terrain` failed and the leg spent a whole stance
+   `passive (plant off the ground)` with its foot 4 -> 16 units up (`err` 16) while the hull walked on
+   three legs and pitched 3 degrees. This is the user's "one leg tried to plant in the air".
+2. **The new D term was unbounded.** At 36.8 s one frame's angular velocity (about 0.5 rad/s) took
+   `hold` to **-10.0 on one leg and +9.5 on the other** - a one-frame kick that lifted a planted foot
+   at 2 u/s and rocked the pitch 1.6 -> 4.9 degrees. Normal work in the same log is `hold` +-1..5.
+
+Changes in this build (134 tests):
+
+* **`plant_toward`** plans a step by walking it from near to far, reading the ground **at each
+  candidate's own x** and checking it against the reach at that height; the first point that cannot be
+  stood on ends the step (a foot never skips ground it cannot stand on). It replaces the swing plan's
+  `plant_at` call and the `kept_plant` repair, so neither can pair a clamped x with a far height, and a
+  step down that the leg cannot span is shortened instead of being planted on the reach line.
+* **`grounded_plant`** puts a plant that reads above its own terrain (by more than the grip gap, at
+  most `foot_capture`) back onto it, so a brick boundary cannot cost a leg a whole stance. It logs with
+  the re-plant line.
+* **`HOLD_PITCH_LIMIT`** (0.35 rad, about 20 degrees) bounds the pitch hold's P + D together: at an
+  18-unit hip offset that is already ~6 units of wish, and a tip the gait cannot answer is the tip
+  guard's business (34 degrees), not the hold's.
+
+What the next check must answer:
+
+1. Any `plant ... re-planted nearer` / `put back on the ground` line, and where. A `re-planted` on a
+   level stretch means `leading_step` is asking for more than the terrain there allows.
+2. A leg going `passive (plant off the ground)` again, or a `clr` in the stance that is not ~0.
+3. `hold` staying inside +-5 while walking (the clamp should only show on a real jolt).
+4. Speed: the second episode already ran at the configured 5 u/s, so the remaining slowness is the
+   first-episode case - the trailing pair lands 7.7-9.4 units short of its plant (under its own hip,
+   `landed N short`), so its stance starts with no forward reach. That is the next lever
+   (`trailing_step`, or refusing a landing that short), not the servo.
+
 
 ## Damage and failure
 
