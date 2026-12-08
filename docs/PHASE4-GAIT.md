@@ -1266,6 +1266,36 @@ What the next check must answer:
    the `reach` column will say so; `KNEE_UNFOLD` is the number to raise (to at most 85).
 3. The big rig is still untested on these builds.
 
+### Why it moved while idle (2026-12-08, after the 01:53 check)
+
+The user: "why was it moving in the first place? i was idling, it should've stayed the way it was until
+i started moving." The 01:53 log answers it: **nothing was driving it, and nothing was holding it.**
+
+* While `standing` (no key) `moved` ran -0.7 -> -5.5 over 5 s and then -11.9, while the four **foot
+  targets stayed exactly on their plants** (their x never changed) and the feet themselves moved less
+  than a unit (`err 0.14 -> 1.15`). The hull was creeping *over* its planted feet: the legs articulate
+  and the hull rides through that freedom.
+* Why nothing holds it: the struts are re-lengthed from their **current** anchor distance every frame
+  (`Link_UpdateDistance`, `gait::servo`), so they never resist, and `servo_joint` switches the motors
+  **off** inside `SERVO_DEADBAND` (0.01 rad). A loaded hull has nothing but the pins' geometry against
+  it and drifts. The arena's ground is also not level (front plants 209.0, back 207.1), which gives the
+  drift a direction.
+* The height/pitch holds were running and *fighting* the drift (their corrections push the other way),
+  which is why the pitch grew slowly to -7.6 degrees as the hull slid out from under them and the front
+  legs ended `passive`.
+
+Change in this build (`5DA5A562…`, 126 tests):
+
+* **`hold_gain` (1.0): while the trot stands still the stance wishes offset by
+  `-hold_gain * (hull.x - anchor_x)`**, where `anchor_x` is the last place the gait left the hull
+  (updated every walking frame, set at arming). It is the stroke's lever used as a position hold and is
+  only applied while `advance == 0`, so it never fights the gait. `0` turns it off.
+
+What the next check must answer:
+
+1. Idle after arming and after a stop: does `moved` stay within a unit or so instead of climbing?
+2. Any visible pull-back at the moment the key is released (the hold engaging)? `hold_gain` down if so.
+
 ## Damage and failure
 
 Legs are ordinary damageable parts.
