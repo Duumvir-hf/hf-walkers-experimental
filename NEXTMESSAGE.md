@@ -1,7 +1,49 @@
-# hf_walkers — patch #3 is BUILT, awaiting the play check (2026-12-08, after the 13:31 + 13:44 logs)
+# hf_walkers — patch #4 is BUILT, awaiting the play check (2026-12-08, after the 13:57 log)
 
-**State: one build installed, not played. Read the last three `###` of `docs/PHASE4-GAIT.md` (the
+**State: one build installed, not played. Read the last four `###` of `docs/PHASE4-GAIT.md` (the
 authority) first; this file is the resume note.** `AGENTS.md` is stale on purpose.
+
+## The 13:57 log (`walkersmall2`): "stepping in place 5 s, then the nose lifted again"
+
+Two separate defects.
+
+**1. The tilt spiral (fixed this build).** The arming lines walk away: -0.0 -> -10.3 -> -21.5 -> -29.2 ->
+-37.2 -> -39.7 -> -40.2 -> -39.0 on the same hull. The trot re-armed into its own tilt eight times.
+Causes, each visible in the frames: (a) `max_rise` clipped the **whole** correction, so a nose-up *and*
+high hull lost the one half that lowers the nose (every hold +0.0 once `rise` > 3); (b) the holds only ran
+while the cycle did (`advance > 0`), so a standing trot could not level itself, and 12 deg of nose-up
+appeared *while standing*; (c) `ready` started the cycle from whatever pose it caught. Fixes: the ceiling
+now applies to the height half always and to the pitch term only for a **half** couple
+(`Balance::half_couple`, from the per-end contact tally); holds run whenever the foot is down and the leg
+is not idle-locked; the idle lock waits for level (`IDLE_LEVEL_LIMIT` 2 deg, `IDLE_RISE_LIMIT` 1);
+`ready` needs `READY_LEVEL_LIMIT` 6 deg of level. The "armed but not walking" line prints the tilt.
+
+**2. "Stepping in place" (config).** `stride 19` + `leading_step 1.15` = 22 units of reach-out on a
+24-unit leg with `stance_pull 10.5` on top; ` REACH` fires at the end of nearly every stance and `moved`
+advances 1.2 then falls back 2 each cycle. The installed config goes back to the 07:59 values the user
+liked: **stride 14, stance_pull 7.7** (still `duty * stride`).
+
+DLL `1AB831075749DFEC75B7A37528439102040A2DE2D053B2C2871A36546FA888DF` (622 080 B), 147 tests, in
+`release\Modloader\mods\` + `163 Highfleet\Modloader\mods\`. Installed config delta: stride 19 -> 14,
+stance_pull 10.5 -> 7.7 (everything else as patch #3: `pitch_bias 0.1`, `support_release_seconds 0.25`,
+`pitch_reference terrain`).
+
+## What the next log has to answer
+
+1. Do the arming angles stay near the feet line (they went -10 -> -40)? A tilted arming should sit at
+   `trot armed for N s but not walking` with `pitch` shrinking, then walk.
+2. Is ` REACH` no longer routine, and does `moved` stop falling back every cycle (net speed)?
+3. Does the nose still creep with both pairs down? Then send `pitch`, `rise` and `hold` on both ends:
+   `hold` near +-5 with a small `pitch` means the **rate** term (`pitch_rate_gain 3.0`) is driving it -
+   cut it to 1.0.
+
+## Next levers, in order
+
+1. `pitch_rate_gain` 3.0 -> 1.0 if the holds are dominated by the rate term (see above).
+2. `support_release_seconds` (0.25) - torque vs rotation; `0` off.
+3. `pitch_bias` (0.1) - the steady rear-up; `0.15` / `0.05`.
+4. `stride`/`stance_pull` upward again only if ` REACH` stays quiet (they scale with the leg).
+
 
 ## "The legs were completely inactive" (13:31 and 13:44 logs) — SOLVED, cause found
 

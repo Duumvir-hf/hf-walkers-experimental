@@ -2238,6 +2238,57 @@ Watch in the next log: `trot walking` after **every** arming; ` FREE` only when 
 ground (a `passive` leg), not on a pair that is still lowering its feet. If `trot armed ... but not
 walking` appears, it names the feet and the distance - send that with the frames around it.
 
+### The tilt spiral: `max_rise` was cutting the couple, and the trot kept re-arming into its own tilt (2026-12-08, 13:57 log)
+
+`Highfleetcracked_2026-12-08_13-57-10.log`, `walkersmall2`, the patch #3 build. User: *"it was stepping in
+place for a solid 5 seconds before deciding that it should, again, lift its nose up (holding D, it tilted
+counter-clockwise), and put the leading (front) legs out of reach."*
+
+The sequence, straight out of the arming lines:
+
+```
+hull armed at  -0.0 deg, the feet stand on a  2.4 deg line   -> walked, then "climbed out of its legs' reach"
+hull armed at -10.3 deg, the feet stand on a -5.1 deg line
+hull armed at -21.5 deg, ...
+hull armed at -29.2, -37.2, -39.7, -40.2, -39.0  (seven re-armings)
+```
+
+`pitch` (the hold's own error) was already -5.2 at the second arming, -16.4 at the third, -24 at the
+fourth: the hull was re-armed **into its own tilt**, eight times, until it was 40 degrees nose-up. Three
+things let that happen, and all three are in the frame lines:
+
+* **`max_rise` was cutting the couple, not just the height hold.** The first walk ran `pitch` -4 -> -12.5
+  in 5 s with `rise` +1 -> +5, and from `rise` ~3 every hold in the frame line is `+0.0` - including the
+  back legs' `-4.0`, which is the half that *lowers the nose*. Above the ceiling `correction.max(0.0)`
+  dropped the whole correction, so a hull that was nose-up **and** high had no way down. The ceiling was
+  written for a **half** couple (04:55: one grounded pair, where the pitch term is a lift); with a foot
+  at both ends the term is a rotation and should survive it. Now the ceiling applies to the height half
+  always, and to the pitch term only when the other end has no contact (`Balance::half_couple`).
+* **The holds only ran while the cycle did** (`in_contact && advance > 0.0`), so a trot that stood still
+  could not level itself - and the log shows 12 degrees of nose-up appearing *while standing* between the
+  armings (`pitch` -16.6 -> -24.2 -> -28.8 with `hold +0.0` and the joints locked). Now the holds run
+  whenever the foot is on the ground and the leg is not idle-locked, and the idle lock itself waits for
+  the hull to be level (`IDLE_LEVEL_LIMIT` 2 deg, `IDLE_RISE_LIMIT` 1 unit) instead of freezing a bad
+  pose.
+* **The cycle started from whatever pose the arming caught.** `ready` now also needs the hull level to
+  within `READY_LEVEL_LIMIT` (6 deg), so an arming that catches a tilt stands and levels first, and only
+  then walks. The "armed but not walking" line now prints the tilt it is waiting on.
+
+"Stepping in place" is separate and is geometry: `stride 19` with `leading_step 1.15` is 22 units of
+reach-out on a 24-unit leg, and `stance_pull 10.5` on top of it is past `REACH_MARGIN`, so the ` REACH`
+marker fires at the end of nearly every stance (t=2.6, 3.1, 5.1, 9.1, 11.1, 13.1, 15.1) and the stroke
+delivers about half of what it asks. `moved` advances ~1.2 and falls back ~2 every cycle. The installed
+play config goes back to the values the user liked on 2026-12-08 07:59 - **`stride` 19 -> 14,
+`stance_pull` 10.5 -> 7.7** (still `duty * stride`) - which is what the plant planner can actually place.
+
+147 tests, DLL `1AB83107...FA888DF` (622 080 B).
+
+Watch in the next log: the arming angles should not walk away (-10, -21, -29, -40); a tilted arming should
+sit at `trot armed ... but not walking` with `pitch` shrinking until it latches and walks. ` REACH` should
+stop being routine. If the nose still creeps while both pairs are down, the numbers to send are `pitch`,
+`rise` and `hold` on the two ends - `hold` near +-5 with a small `pitch` means the **rate** term is doing
+it (`pitch_rate_gain 3.0`), and that is the next thing to cut.
+
 ## Damage and failure
 Legs are ordinary damageable parts.
 A destroyed thigh/calf breaks its chain; the controller drops that chain and keeps the rest walking,
