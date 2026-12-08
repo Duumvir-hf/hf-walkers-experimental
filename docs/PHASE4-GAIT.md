@@ -1544,6 +1544,44 @@ What the next check must answer:
    `pitch_rate_gain`.
 3. Whether the remaining lean has a *direction* (it would then be the drive couple, not the loop).
 
+### The anchors fought over a foot that was already at the limit (2026-12-08, 03:17 log)
+
+`Highfleetcracked_2026-12-08_03-17-07.log` (build `AE4C5FD…`). The user: *"the squares are all over the
+place and barely agree with each other. i think the hull roll is caused by the leading leg not extending
+enough, but the thigh not realizing that."* The log agrees with him, and the fault is in the repair
+chain:
+
+* leg 0 at 5.8 s: `stance ... reach 0.98 ... hold -1.3 CLAMP`, its foot 1.6 above the bricks and its
+  knee at `j2 71.9` (both the reach margin and the cone are at their end);
+* at 5.9 s the same leg: `passive (plant out of reach) ... reach 1.04`, the plant 25.1 units from a
+  24.1-unit leg, and it stays passive for the whole stance - the hull walks on three legs, which is the
+  roll the user sees.
+
+**Why**: two repairs fight over the anchor. `drifted_plant` (added last build) re-anchors the plant
+where the foot stands - but a leg that is stretched onto its limit has its foot *on* the reach line and
+1.6 units above the ground, so the re-anchor put the anchor 25.1 units away from the hip, out of reach,
+and it ran *first* in the chain, every frame. `kept_plant`, which would have pulled the anchor in, never
+got its turn.
+
+Changes in this build (136 tests):
+
+* **`drifted_plant` only sees a foot the leg could stand on** (`inside REACH_MARGIN`), so a leg at its
+  limit is left to `kept_plant`.
+* **Plants are planned to `PLANT_MARGIN` (0.90)**, not the 0.95 hard limit. At 0.95 a stance starts
+  with nothing left: the height/pitch couple needs one end to lengthen while the other shortens, and
+  the log shows both ends already at the cone (`calf +61` clipped) and the reach line.
+* `REACH_MARGIN` (0.95) stays the hard limit for the IK and the repair gates.
+
+What the next check must answer:
+
+1. The markers: the green foot square and the white wish square should now stay together. (The white
+   square *legitimately* trails the amber plant by up to `stance_pull` during a stance - the stroke
+   slides the wish backwards - so white-vs-amber apart is not a fault; green-vs-white apart is.)
+2. Any `passive (plant out of reach)` line at all.
+3. The pitch: `leading_step` 1.15 now clamps to the plant margin on its own, so the stride becomes
+   whatever the leg can reach - does the hull still roll?
+
+
 
 
 
