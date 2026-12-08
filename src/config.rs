@@ -64,6 +64,7 @@
 //!     "pitch_gain": 0.30,
 //!     "pitch_rate_gain": 0.5,
 //!     "pitch_bias": 0.0,
+//!     "pitch_reference": "terrain",
 //!     "thigh_cone_degrees": 45.0,
 //!     "calf_in_degrees": 90.0,
 //!     "calf_out_degrees": 45.0,
@@ -353,6 +354,26 @@ impl Default for Config {
     }
 }
 
+/// What the pitch hold measures the hull's angle **against**.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum PitchReference {
+    /// The line through the four feet at arming, i.e. the ground the hull actually stands on.
+    ///
+    /// This is the attitude a walker can hold: the arming pose itself is placed by the spawn code,
+    /// which only knows the hull's lowest point and the terrain under its centre, so on sloping or
+    /// broken ground it arms tilted (2026-12-08: hips 42.5 and 28.3 units over the ground on one
+    /// arming). Measuring against the feet makes that tilt an **error to correct** instead of the pose
+    /// to keep, which is what lets the couple level the hull before a pair runs out of reach.
+    #[default]
+    Terrain,
+    /// The hull's own angle at arming (the behaviour before `pitch_reference` existed).
+    ///
+    /// Kept as a switch so the two can be compared in play: with this reference a hull that armed
+    /// tilted treats the tilt as level, and no correction is ever asked for it.
+    Arming,
+}
+
 /// The near-pair trot: two legs alternate stance and swing, and A/D set the direction.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(default, deny_unknown_fields)]
@@ -498,6 +519,13 @@ pub(crate) struct Gait {
     /// real walker does. Only applies while the gait runs: a standing hull keeps its arming attitude.
     /// `0` keeps the arming attitude while walking too.
     pub(crate) pitch_bias: f32,
+    /// What the pitch hold measures the hull's angle against: the line through its own feet
+    /// (`terrain`, the default) or its angle at arming (`arming`).
+    ///
+    /// See [`PitchReference`]. The choice only changes what a hull that **armed** tilted does: with
+    /// `terrain` the couple drives it into line with the ground before a pair runs out of reach, with
+    /// `arming` the tilt is the pose it keeps.
+    pub(crate) pitch_reference: PitchReference,
     /// How far the thigh may swing either side of its arming angle, in degrees (the movement cone).
     pub(crate) thigh_cone_degrees: f32,
     /// How far the knee may fold inwards from its arming angle, in degrees (the 2 in the 2:1 cone).
@@ -540,6 +568,7 @@ impl Default for Gait {
             pitch_gain: 0.30,
             pitch_rate_gain: 0.5,
             pitch_bias: 0.0,
+            pitch_reference: PitchReference::default(),
             thigh_cone_degrees: 45.0,
             calf_in_degrees: 90.0,
             calf_out_degrees: 45.0,

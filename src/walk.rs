@@ -174,8 +174,13 @@ struct Walk {
     /// The terrain height under the hull when the trot armed: the height hold keeps the hull's gap
     /// above the ground, not its absolute altitude, so a slope is followed instead of fought.
     hull_ground: f32,
-    /// The hull's own angle when the trot armed, for the tip guard.
+    /// The hull's own angle when the trot armed, for the tip guard and the thigh cone.
     angle_start: f32,
+    /// The world angle of the line through the four feet at arming: the ground the hull stands on.
+    feet_start: f32,
+    /// The angle the pitch hold measures against ([`config::PitchReference`]): [`Self::feet_start`]
+    /// or [`Self::angle_start`].
+    pitch_start: f32,
 }
 
 /// The live trot, or `None` when no walker is standing.
@@ -283,13 +288,13 @@ pub(crate) fn tick(config: &'static config::Config, dt: f32) {
         }
         walk.settle += dt;
         if walk.settle >= SETTLE_SECONDS {
-            if !take_models(walk) {
+            if !take_models(walk, settings) {
                 *run = None;
                 return;
             }
             // Lower a hull that armed too high for its legs to work, then measure everything again from
             // the pose it will actually stand in (the plants are taken from the feet).
-            if lower_hull_to_its_legs(walk) && !take_models(walk) {
+            if lower_hull_to_its_legs(walk) && !take_models(walk, settings) {
                 *run = None;
                 return;
             }
@@ -346,9 +351,16 @@ pub(crate) fn tick(config: &'static config::Config, dt: f32) {
         }
     }
 
-    // The hull's own angle since arming: the thigh cone is measured in the hull's frame.
-    let hull_delta =
-        hull_angle(walk.creature).map_or(0.0, |angle| gait::wrap_angle(angle - walk.angle_start));
+    // The hull's own angle since arming: the thigh cone is measured in the hull's frame, and the tip
+    // guard asks how far it has rolled since it stood up.
+    let hull_angle_now = hull_angle(walk.creature).unwrap_or(0.0);
+    let hull_delta = gait::wrap_angle(hull_angle_now - walk.angle_start);
+    // The pitch the holds correct is measured against the **feet** by default, not against the arming
+    // attitude: the spawn places the hull level from its lowest point, so on sloping or broken ground
+    // it arms tilted (2026-12-08: one pair 42.5 units over the ground, the other 28.3 on a 47.5-unit
+    // leg). Measuring against the arming pose makes that tilt the attitude to keep, and the first
+    // step then starts from an extremity.
+    let pitch = gait::wrap_angle(hull_angle_now - walk.pitch_start);
     // Its rate, for the hold's damping term. The frame part's own angular velocity already has the
     // same sign as that angle, and it is measured, not differenced, so a 60 Hz frame cannot alias it.
     let hull_rate = hull_angle_rate(walk.creature).unwrap_or(0.0);
@@ -386,6 +398,7 @@ pub(crate) fn tick(config: &'static config::Config, dt: f32) {
                 walk.direction,
                 walk.forward,
                 hull_delta,
+                pitch,
                 hull_rate,
                 balance,
                 advance,
@@ -507,11 +520,20 @@ fn at_rest(creature: usize) -> bool {
 /// pose from the legs' geometry; this is the blunt version so the gait itself can be judged.
 const ARM_EXTENSION: f32 = 0.74;
 
-/// Lowers the hull so its hips stand at [`ARM_EXTENSION`] of the legs' reach. Returns whether it moved.
+/// Lowers the hull so its hips stand at [`ARM_EXTENSION`] of the legs' reach, and so that **every**
+/// hip is inside the reach its leg actually has. Returns whether it moved.
+///
+/// The mean is not enough: the spawn places the hull level, so a tilted arming can put one pair at
+/// 0.74 of its legs and the other at 1.05 in the same placement (2026-12-08: `hip 42.5` and `hip
+/// 28.3` over the ground on a 47.5-unit leg, the front plants then `short by 3.3` and passive from
+/// the first frame). Lowering until the **highest** hip fits is the only lever a translation has.
 fn lower_hull_to_its_legs(walk: &Walk) -> bool {
     let mut total = 0.0;
-    let mut reach: f32 = 0.0;
     let mut count = 0_usize;
+    let mut reach: f32 = 0.0;
+    let mut highest = f32::NEG_INFINITY;
+    let mut top = 0.0_f32;
+    let mut lowest = f32::INFINITY;
     for leg in &walk.legs {
         let Some(hip) = gait::hip_point(leg.assembly) else {
             continue;
@@ -521,9 +543,14 @@ fn lower_hull_to_its_legs(walk: &Walk) -> bool {
             continue;
         }
 
-        total += ground - hip.y;
-        reach = leg.ik.l1 + leg.ik.l2;
+        let gap = ground - hip.y;
+        let leg_reach = leg.ik.l1 + leg.ik.l2;
+        total += gap;
+        reach = leg_reach;
         count += 1;
+        highest = highest.max(gap - PLANT_MARGIN * leg_reach);
+        top = top.max(gap);
+        lowest = lowest.min(gap);
     }
 
     if count == 0 || reach <= 0.0 {
@@ -532,16 +559,23 @@ fn lower_hull_to_its_legs(walk: &Walk) -> bool {
 
     let mean = total / count as f32;
     let target = ARM_EXTENSION * reach;
-    let delta = mean - target;
+    // The mean is the placement that gives the gait the most room; the highest hip is a hard floor,
+    // because a hip beyond its own leg cannot stand at all.
+    let delta = (mean - target).max(highest);
     if delta <= 0.0 {
         return false;
     }
 
     let moved = crate::battle::shift_creature(walk.creature, delta);
+    let top = top - delta;
     log::info!(
-        "hf_walkers: trot hull armed {mean:.1} over the ground ({:.2} of its legs); lowered {delta:.1} \
-         to {target:.1} ({ARM_EXTENSION:.2}) on {moved} bodies",
-        mean / reach
+        "hf_walkers: trot hull armed {mean:.1} over the ground ({:.2} of its legs, spread {:.1}); \
+         lowered {delta:.1} to {:.1} ({ARM_EXTENSION:.2}) on {moved} bodies, its highest hip now \
+         {top:.1} ({:.2} of its legs)",
+        mean / reach,
+        top - lowest,
+        mean - delta,
+        top / reach,
     );
 
     moved > 0
@@ -655,6 +689,95 @@ fn knee_inward(ik: Ik, hip: Vec2, a1: f32, a2: f32) -> f32 {
 fn smooth(u: f32) -> f32 {
     0.5 - 0.5 * (PI * u).cos()
 }
+/// The stance's foot wish, kept **inside the leg**.
+///
+/// The stroke pushes the wish backwards `stance_pull` units over a stance, and the holds push it up or
+/// down; on a rig whose plants already sit far from the hip this can take the wish past `l1 + l2`, and
+/// past that point it is not a command any more. Measured 2026-12-08 on the 47.5-unit rig: a stance
+/// `reach 1.16` with `err 14.8`, the servo straight against its knee limit, the pin holding a foot the
+/// hull had already left, and a hold that was asking the other way in the same frame. The couple is
+/// only as good as the length the legs have to give, so the stroke gives way first (it can always be
+/// shorter) and the hold keeps whatever vertical room is left at the wish's own x.
+///
+/// Returns the wish, the y offset it ended up carrying (so the log can print the hold that was really
+/// applied) and whether anything had to be taken back.
+fn stance_wish(hip: Vec2, plant: Vec2, x: f32, want: f32, reach: f32) -> (Vec2, f32, bool) {
+    if reach <= 0.0 {
+        return (
+            Vec2 {
+                x,
+                y: plant.y - want,
+            },
+            want,
+            false,
+        );
+    }
+
+    let margin = REACH_MARGIN * reach;
+    // `y` points down, so the wish sits `dy` above the hip when it is at `plant.y - want`.
+    let dy0 = plant.y - hip.y;
+    let mut dy = dy0 - want;
+    let mut limited = false;
+    if dy.abs() > margin {
+        dy = margin * dy.signum();
+        limited = true;
+    }
+    let y = hip.y + dy;
+    let used = plant.y - y;
+    // Whatever the hold did not need is what the stroke may still use, in the same circle.
+    let room = (margin * margin - dy * dy).max(0.0).sqrt();
+    let dx = x - hip.x;
+    let x = if dx.abs() > room {
+        limited = true;
+        hip.x + room * dx.signum()
+    } else {
+        x
+    };
+
+    (Vec2 { x, y }, used, limited)
+}
+
+/// The world angle of the line through the feet: the ground the hull stands on, in the angle
+/// convention of the bodies (a positive angle tips the `+x` end down).
+///
+/// A least-squares fit through every foot rather than a slope between two of them, so one foot on a
+/// step edge cannot name the whole attitude. `None` when every foot shares an x or the heights are
+/// unreadable, which leaves the caller with the hull's own angle.
+fn feet_line_angle(feet: &[Vec2]) -> Option<f32> {
+    let mut count = 0.0_f32;
+    let mut mean_x = 0.0_f32;
+    let mut mean_y = 0.0_f32;
+    let mut spread = 0.0_f32;
+    let mut covariance = 0.0_f32;
+
+    for point in feet {
+        if !point.x.is_finite() || !point.y.is_finite() {
+            continue;
+        }
+        count += 1.0;
+        mean_x += point.x;
+        mean_y += point.y;
+    }
+    if count <= 0.0 {
+        return None;
+    }
+    mean_x /= count;
+    mean_y /= count;
+
+    for point in feet {
+        if !point.x.is_finite() || !point.y.is_finite() {
+            continue;
+        }
+        spread += (point.x - mean_x) * (point.x - mean_x);
+        covariance += (point.x - mean_x) * (point.y - mean_y);
+    }
+    if spread <= 1e-3 {
+        return None;
+    }
+
+    Some((covariance / spread).atan())
+}
+
 /// Pulls `want` in toward `origin` when it is further than `max`, keeping its direction.
 fn clamp_reach(origin: Vec2, want: Vec2, max: f32) -> Vec2 {
     let delta = Vec2 {
@@ -1145,6 +1268,8 @@ struct Report {
     hold: f32,
     /// The foot was snapped onto the terrain this frame (the contact clamp).
     clamped: bool,
+    /// The stance wish had to be pulled back inside the leg's reach this frame (see `stance_wish`).
+    reach_limited: bool,
     /// The terrain height under the foot's x.
     ground: f32,
     /// The live pose of the controlled leg: the hip pin, the two body angles and the two revolute
@@ -1166,7 +1291,10 @@ fn drive(
     clock: f32,
     direction: f32,
     forward: f32,
+    // The hull's own angle since arming (the frame the thigh cone lives in).
     hull_delta: f32,
+    // The hull's tilt from the attitude the holds keep (the feet's line by default), for the couple.
+    pitch: f32,
     // The hull's own angular velocity, in radians per second (the pitch hold's D term).
     hull_rate: f32,
     balance: Balance,
@@ -1334,6 +1462,7 @@ fn drive(
     let passive = passive_reason.is_some();
 
     let mut report_hold = 0.0_f32;
+    let mut reach_limited = false;
     let target = if stance {
         // The stance holds the far plant and **slides its target backwards** at the gait's own speed.
         // With the foot pinned, the leg cannot follow, so the hull is what moves: a leading foot
@@ -1387,28 +1516,34 @@ fn drive(
             let correction = if in_contact && advance > 0.0 {
                 // Only while the gait runs: standing still, the joints are braked and nothing is
                 // commanded, so the hull keeps exactly the pose it stopped in.
-                stance_correction(
-                    settings, balance, hull_delta, hull_rate, direction, hip_now.x,
-                )
+                stance_correction(settings, balance, pitch, hull_rate, direction, hip_now.x)
             } else {
                 0.0
             };
-            report_hold = correction;
             // The leading end walks with its knee a touch more folded: a wish above its plant shortens
             // that leg, which sinks that end of the hull and leaves the leg room to extend into the
-            // stride (see `Gait::lead_sink`; `0` is the untouched stance).
+            // stride (see `Gait::lead_sink`; `0` is the untouched stance). It is a distance, so it is
+            // scaled to the leg like every other one.
             let sink = if leg
                 .corner
                 .is_some_and(|corner| corner.leads(direction * forward))
             {
-                settings.lead_sink
+                settings.lead_sink * scale
             } else {
                 0.0
             };
-            Vec2 {
-                x: leg.plant.x - direction * leg.slide,
-                y: leg.plant.y - lift - correction - sink,
-            }
+            // The wish has to stay **inside the leg**: see `stance_wish`. The stroke gives way first,
+            // and the hold keeps whatever vertical room is left at the wish's own x.
+            let (target, offset, limited) = stance_wish(
+                hip_now,
+                leg.plant,
+                leg.plant.x - direction * leg.slide,
+                lift + correction + sink,
+                reach_now,
+            );
+            report_hold = offset - lift - sink;
+            reach_limited = limited;
+            target
         } else {
             leg.slide = 0.0;
             leg.plant
@@ -1438,6 +1573,7 @@ fn drive(
         ground_lost,
         target,
         hold: report_hold,
+        reach_limited,
         phase,
         corner: leg.corner,
         hull_delta,
@@ -1754,11 +1890,13 @@ fn arm(creature: usize, settings: &config::Gait) -> Option<Walk> {
         hull_start: Vec2 { x: 0.0, y: 0.0 },
         hull_ground: f32::NAN,
         angle_start: 0.0,
+        feet_start: 0.0,
+        pitch_start: 0.0,
     })
 }
 
 /// Measures both legs and pins their feet where they already are.
-fn take_models(walk: &mut Walk) -> bool {
+fn take_models(walk: &mut Walk, settings: &config::Gait) -> bool {
     let Some(hull) = crate::battle::creature_world_point(walk.creature) else {
         complaint("the trot could not read the hull position");
         return false;
@@ -1842,7 +1980,7 @@ fn take_models(walk: &mut Walk) -> bool {
         log::info!(
             "hf_walkers: trot leg {index} ({} phase {offset:.2}) plant ({:.1}, {:.1}) \
              {plant_gap:.1} above the ground (the foot started {foot_gap:.1} above it), \
-             thigh {:.1} + calf {:.1} units; hip {hip_height:.1} above the ground, reach {:.1} -> {:.1}",
+             thigh {:.1} + calf {:.1} units; hip {hip_height:.1} above the ground, reach {:.1} -> {}",
             corner.map_or("undesignated,", |corner| corner.label()),
             plant.x,
             plant.y,
@@ -1856,6 +1994,28 @@ fn take_models(walk: &mut Walk) -> bool {
             },
         );
     }
+
+    // The line through the feet is the ground the hull is standing on, which is what the pitch hold
+    // measures against: the arming pose comes from the spawn placement (level, from the hull's lowest
+    // point) and is not a statement about the terrain.
+    let feet: Vec<Vec2> = walk.legs.iter().map(|leg| leg.plant).collect();
+    walk.feet_start = feet_line_angle(&feet).unwrap_or(walk.angle_start);
+    walk.pitch_start = match settings.pitch_reference {
+        config::PitchReference::Terrain => walk.feet_start,
+        config::PitchReference::Arming => walk.angle_start,
+    };
+    log::info!(
+        "hf_walkers: trot hull armed at {:.1} deg, the feet stand on a {:.1} deg line: the pitch hold \
+         keeps {}",
+        walk.angle_start.to_degrees(),
+        walk.feet_start.to_degrees(),
+        match settings.pitch_reference {
+            config::PitchReference::Terrain =>
+                "the hull in line with its feet (pitch_reference terrain)",
+            config::PitchReference::Arming =>
+                "the arming attitude (pitch_reference arming)",
+        }
+    );
 
     true
 }
@@ -2009,7 +2169,8 @@ fn log_frame(walk: &Walk, report: &[Report], held: Option<f32>) {
     };
     let angle = hull_angle(walk.creature).unwrap_or(f32::NAN);
     let hull_angle = angle.to_degrees();
-    let pitch = gait::wrap_angle(angle - walk.angle_start).to_degrees();
+    let tilt = gait::wrap_angle(angle - walk.angle_start).to_degrees();
+    let pitch = gait::wrap_angle(angle - walk.pitch_start).to_degrees();
     let state = if held.is_some() {
         "walking"
     } else if walk.stopping {
@@ -2067,14 +2228,25 @@ fn log_frame(walk: &Walk, report: &[Report], held: Option<f32>) {
                 " REST"
             } else if leg.clamped {
                 " CLAMP"
+            } else if leg.reach_limited {
+                " REACH"
             } else {
                 ""
             },
         ));
     }
+    // The couple is meant to *rotate*: each half must carry the opposite sign because `hip_x` does.
+    // A net of `correction * (hip_x - hull_x)` that does not cancel is a hold that translates the
+    // hull up or down instead, which is how a hull climbed out of its stance with its two ends
+    // fighting (2026-12-08). Printed so the next log answers it without another build.
+    let couple: f32 = report
+        .iter()
+        .filter(|leg| leg.stance && !leg.passive && !leg.idle)
+        .map(|leg| leg.hold * (leg.hip.x - hull_x))
+        .sum();
     line.push_str(&format!(
         " | hull ({hull_x:.1}, {hull_y:.1}) v ({:.1}, {:.1}) angle {hull_angle:.1} pitch \
-         {pitch:.1} rise {:.1} ground {ground:.1} moved {moved:.1}",
+         {pitch:.1} tilt {tilt:.1} rise {:.1} ground {ground:.1} moved {moved:.1} couple {couple:.1}",
         velocity.x, velocity.y, rise,
     ));
 
@@ -2828,4 +3000,109 @@ fn the_diagonal_pairs_walk_together() {
     // A two-leg walker (one leg per hip) is also half a cycle apart.
     assert_eq!(diagonal_offset(0, 0), 0.0);
     assert_eq!(diagonal_offset(1, 0), REAR_OFFSET);
+}
+
+#[test]
+fn a_stance_wish_stays_inside_the_leg_it_is_given_to() {
+    // A 24-unit leg, its plant 8 ahead and 16 below the hip: the wish may sit 22.8 units away.
+    let hip = Vec2 { x: 0.0, y: 0.0 };
+    let plant = Vec2 { x: 8.0, y: 16.0 };
+    let margin = REACH_MARGIN * 24.0;
+
+    // A stroke inside the reach is untouched, with its hold exactly as asked.
+    let (wish, offset, limited) = stance_wish(hip, plant, plant.x - 4.0, 2.0, 24.0);
+    assert_eq!(wish, Vec2 { x: 4.0, y: 14.0 });
+    assert_eq!(offset, 2.0);
+    assert!(!limited);
+
+    // A stroke that would take the wish 30 units behind the hip is pulled in, and the hold still gets
+    // its 2 units: the leg has the length for both, and only the stroke is over its share.
+    let (wish, offset, limited) = stance_wish(hip, plant, -30.0, 2.0, 24.0);
+    assert!(limited);
+    assert!(gait::distance(wish, hip) <= margin + 1e-3);
+    assert!((offset - 2.0).abs() < 1e-5, "{offset}");
+    assert_eq!(wish.y, 14.0);
+
+    // A hold the leg does not have the length for is taken back to what it has, rather than being
+    // lost with the wish: an unreachable target is a servo pressed onto its limit (`reach 1.16`,
+    // `err 14.8` measured on 2026-12-08).
+    let (wish, offset, limited) = stance_wish(hip, plant, hip.x, 60.0, 24.0);
+    assert!(limited);
+    assert!((offset - (16.0 + margin)).abs() < 1e-3, "{offset}");
+    assert_eq!(wish.x, 0.0);
+    assert!((gait::distance(wish, hip) - margin).abs() < 1e-3);
+
+    // Below the plant the same rule applies, and it is the same 22.8 units of length.
+    let (_, offset, limited) = stance_wish(hip, plant, hip.x, -60.0, 24.0);
+    assert!(limited);
+    assert!((offset - (16.0 - margin)).abs() < 1e-3, "{offset}");
+
+    // A leg with no reach is left exactly as it was.
+    let (wish, offset, limited) = stance_wish(hip, plant, -30.0, 2.0, 0.0);
+    assert_eq!(wish, Vec2 { x: -30.0, y: 14.0 });
+    assert_eq!(offset, 2.0);
+    assert!(!limited);
+}
+
+#[test]
+fn the_feet_line_is_the_ground_the_hull_stands_on() {
+    // Level feet say nothing tilted.
+    let level = [
+        Vec2 { x: -18.0, y: 170.0 },
+        Vec2 { x: -18.0, y: 170.0 },
+        Vec2 { x: 18.0, y: 170.0 },
+        Vec2 { x: 18.0, y: 170.0 },
+    ];
+    assert!(feet_line_angle(&level).unwrap().abs() < 1e-5);
+
+    // The ground dropping 4 units toward +x is a positive angle: the +x end is the low one, exactly
+    // the convention `pitch` uses.
+    let dropping = [Vec2 { x: -18.0, y: 170.0 }, Vec2 { x: 18.0, y: 174.0 }];
+    let angle = feet_line_angle(&dropping).unwrap();
+    assert!((angle - (4.0_f32 / 36.0).atan()).abs() < 1e-5, "{angle}");
+
+    // One foot on a step edge cannot name the whole attitude: three feet at 170 and one 12 lower still
+    // fit a shallow line rather than a cliff.
+    let mut stepped = level;
+    stepped[3] = Vec2 { x: 18.0, y: 182.0 };
+    let angle = feet_line_angle(&stepped).unwrap();
+    assert!(angle > 0.0 && angle < (12.0_f32 / 36.0).atan(), "{angle}");
+
+    // Feet at one x, or no readable height, leave the caller with the hull's own angle.
+    let stacked = [Vec2 { x: 4.0, y: 170.0 }, Vec2 { x: 4.0, y: 176.0 }];
+    assert_eq!(feet_line_angle(&stacked), None);
+    assert_eq!(
+        feet_line_angle(&[Vec2 {
+            x: 0.0,
+            y: f32::NAN
+        }]),
+        None
+    );
+    assert_eq!(feet_line_angle(&[]), None);
+}
+
+#[test]
+fn the_pitch_hold_measures_a_tilted_arming_against_the_feet() {
+    // A hull that armed 10 degrees nose-up on the feet's own line: with the feet as the reference the
+    // couple asks for a correction, which is what levels it before a pair runs out of reach. With its
+    // own arming attitude as the reference the same pose is "level" and nothing is asked for.
+    let settings = config::Gait {
+        height_gain: 0.0,
+        pitch_gain: 1.0,
+        pitch_rate_gain: 0.0,
+        pitch_bias: 0.0,
+        ..Default::default()
+    };
+    let level = Balance::default();
+    let tilt = 10.0_f32.to_radians();
+
+    let from_feet = stance_correction(&settings, level, tilt, 0.0, 1.0, 18.0);
+    // `pitch` positive is the `+x` end down, so that end's wish goes *below* its plant to lengthen the
+    // leg and push it back up (a negative correction).
+    assert!(from_feet < 0.0, "{from_feet}");
+    assert!(stance_correction(&settings, level, tilt, 0.0, 1.0, -18.0) > 0.0);
+    assert_eq!(
+        stance_correction(&settings, level, 0.0, 0.0, 1.0, 18.0),
+        0.0
+    );
 }

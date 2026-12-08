@@ -59,6 +59,7 @@
     "pitch_gain": 0.45,
     "pitch_rate_gain": 0.5,
     "pitch_bias": 0.0,
+    "pitch_reference": "terrain",
     "thigh_cone_degrees": 45.0,
     "calf_in_degrees": 45.0,
     "calf_out_degrees": 75.0,
