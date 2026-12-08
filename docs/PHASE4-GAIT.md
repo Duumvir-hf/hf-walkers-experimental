@@ -1640,6 +1640,31 @@ What the next check must answer:
 2. Anything violent at 10x: a hull thrown at a cycle boundary, or the holds overshooting (they use the
    same motors).
 
+### The rest pose: a leg with no footing stands on the ground's normal (2026-12-08, later)
+
+The user, twice: the calves should level themselves to the ground when "clamped", and the thigh should
+be square to the calf "so we avoid times where the calf is level and the thigh is 45 degrees downwards,
+which leads to inability to reach the wish position". He is right about the geometry, and the second half
+is the important one: a vertical calf under a 45-degree thigh puts the hip ~20 units over the foot (the
+leg stretched, no room), while a square thigh puts it at `l2` (12.3) over the foot - the compact pose.
+
+**What is and is not possible:** with the foot *planted* the calf's world angle is not free - hip fixed to
+the hull, foot fixed to the ground, two links, two joints - so the shin's direction is already determined
+by where the hip and the foot are. Forcing it vertical would have to move the hull or the foot. What *is*
+free is a leg whose foot is **in the air**, which is exactly the "clamped" look (shin sticking out
+sideways, foot 10-30 units up).
+
+Change (137 tests): such a leg holds a **rest pose** - calf down the terrain's normal
+(`ground_normal_angle`: two probes either side of the foot give the local slope) and the thigh square to
+it on the side it is already on (`rest_aim`, expressed through `theta0`/`phi0`). It is driven at
+`REST_SPEED` 0.6 rad/s with `REST_TORQUE_SHARE` 0.25 of the leg torque, so the hull feels a quarter of
+the reaction, and it is logged as `REST`. The cone still applies to it.
+
+Trap paid for in this build: `ground_normal_angle` and the old `rest_aim` read the game's terrain, so a
+unit test calling them took the test process down with `STATUS_ACCESS_VIOLATION`. The normal is now
+computed by the caller and `rest_aim` takes it as an argument - keep engine reads out of pure functions.
+
+
 ### `torque_scale` 10 does not buy speed, it buys lift (2026-12-08, 03:52 log)
 
 `Highfleetcracked_2026-12-08_03-52-02.log` (build `E114F0C…`, play config `torque_scale 10`). The user:
