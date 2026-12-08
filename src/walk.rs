@@ -147,6 +147,13 @@ struct Leg {
     rest_from: (f32, f32),
     /// The rest pose has started (its first frame takes the live pose as its starting point).
     rest_active: bool,
+    /// The hip's motor torque as a fraction of the nominal one, released while the other end of the
+    /// hull has no foot on the ground (see `support_release_seconds`).
+    support: f32,
+    /// This leg was carrying the hull on its last driven frame (a driven stance with the foot on the
+    /// ground), and which end of the hull it stands on (`true` = the `+x` side of the hull).
+    held: bool,
+    held_plus: bool,
 }
 
 /// The walker's current trot.
@@ -390,9 +397,36 @@ pub(crate) fn tick(config: &'static config::Config, dt: f32) {
     // load (the hull sank while the user idled) and a driven servo lets it creep; a hard limit cannot.
     let idle = walk.ready && advance <= 0.0;
 
+    // Which ends of the hull are carrying it, from the last frame's reports. A stance leg's hip motor
+    // reacts against the hull, so its whole torque budget ends up as a torque **on the hull**: with the
+    // other end airborne there is no second half of the couple to take it up, and all that torque does
+    // is lever the hull over the pair that is left (2026-12-08: the front pair lost the ground, the
+    // pitch then ran 10.6 -> 33.7 degrees in 0.8 s). Releasing the hip while that is true takes the
+    // drive force out instead of turning it into rotation.
+    let (mut plus, mut minus) = (false, false);
+    for leg in walk.legs.iter() {
+        if !leg.held {
+            continue;
+        }
+        if leg.held_plus {
+            plus = true;
+        } else {
+            minus = true;
+        }
+    }
+    // Nothing has reported carrying anything yet (the arming frames): give every leg its authority
+    // instead of releasing the whole ship onto the ground.
+    let (plus, minus) = if plus || minus {
+        (plus, minus)
+    } else {
+        (true, true)
+    };
+
     let mut report: Vec<Report> = Vec::with_capacity(walk.legs.len());
     for (index, leg) in walk.legs.iter_mut().enumerate() {
         if is_active(index, settings) {
+            // The single-leg diagnosis has no second end to lose: releasing there would disable it.
+            let supported = settings.active_leg >= 0 || if leg.held_plus { minus } else { plus };
             report.push(drive(
                 walk.clock,
                 walk.direction,
@@ -401,6 +435,7 @@ pub(crate) fn tick(config: &'static config::Config, dt: f32) {
                 pitch,
                 hull_rate,
                 balance,
+                supported,
                 advance,
                 idle,
                 leg,
@@ -776,6 +811,19 @@ fn feet_line_angle(feet: &[Vec2]) -> Option<f32> {
     }
 
     Some((covariance / spread).atan())
+}
+
+/// How a hip's torque share moves toward `wanted` in one frame: the whole way in `seconds`, no faster.
+///
+/// A torque that vanishes in one frame is a jolt of its own (the hull is a mass on a springy leg), and
+/// a torque that comes back in one frame snaps the leg. Both directions use the same time.
+fn support_ramp(current: f32, wanted: f32, dt: f32, seconds: f32) -> f32 {
+    if seconds <= 0.0 || !seconds.is_finite() {
+        return wanted.clamp(0.0, 1.0);
+    }
+
+    let step = dt.max(0.0) / seconds;
+    (current + (wanted - current).clamp(-step, step)).clamp(0.0, 1.0)
 }
 
 /// Pulls `want` in toward `origin` when it is further than `max`, keeping its direction.
@@ -1270,6 +1318,10 @@ struct Report {
     clamped: bool,
     /// The stance wish had to be pulled back inside the leg's reach this frame (see `stance_wish`).
     reach_limited: bool,
+    /// The hip's motor torque as a fraction of the nominal one (`1` = full authority). Below 1 the
+    /// other end of the hull has no foot, so the hip is being released (see
+    /// `support_release_seconds`).
+    support: f32,
     /// The terrain height under the foot's x.
     ground: f32,
     /// The live pose of the controlled leg: the hip pin, the two body angles and the two revolute
@@ -1298,6 +1350,9 @@ fn drive(
     // The hull's own angular velocity, in radians per second (the pitch hold's D term).
     hull_rate: f32,
     balance: Balance,
+    // The other end of the hull has a foot on the ground, so this leg's hip motor has something to
+    // react against.
+    supported: bool,
     // How much of the cycle this frame advanced, in seconds (`0` while the trot stands still).
     advance: f32,
     // The trot is settled and idle: the joints are locked by their own revolute limits.
@@ -1574,6 +1629,7 @@ fn drive(
         target,
         hold: report_hold,
         reach_limited,
+        support: 1.0,
         phase,
         corner: leg.corner,
         hull_delta,
@@ -1696,6 +1752,18 @@ fn drive(
     leg.last_a2 = pose.a2;
 
     let torque = gait::leg_torque(leg.assembly.thigh) * settings.torque_scale;
+    // The hip's motor is the only actuator whose reaction goes straight into the hull: the knee's
+    // reaction dies in the thigh/calf pair. So when the other end of the hull has no foot, the hip's
+    // torque is what turns the walking drive into a rotation, and it is released - gradually, because
+    // a torque that vanishes in one frame is a jolt of its own. It comes back the same way, so a leg
+    // that regains its partner resumes instead of snapping.
+    let wanted = if stance && !supported { 0.0 } else { 1.0 };
+    if settings.support_release_seconds > 0.0 && dt > 0.0 {
+        leg.support = support_ramp(leg.support, wanted, dt, settings.support_release_seconds);
+    } else {
+        leg.support = 1.0;
+    }
+    let hip_torque = torque * leg.support;
     let hip_rate = settings.servo_gain * thigh - settings.servo_damping * omega1;
     let knee_rate = settings.servo_gain * calf - settings.servo_damping * (omega2 - omega1);
     // A stance whose foot is in the air must never *push* the hull: aiming at a plant below a foot that
@@ -1708,7 +1776,7 @@ fn drive(
     if resting {
         // The wish creeps (see `REST_SPEED`), so the servo's error is a frame's worth and the motor
         // never has to shove the hull: no torque share, no special speed.
-        gait::drive_joint(leg.assembly.hip, hip_rate, torque, settings.servo_speed);
+        gait::drive_joint(leg.assembly.hip, hip_rate, hip_torque, settings.servo_speed);
         gait::drive_joint(leg.assembly.knee, knee_rate, torque, settings.servo_speed);
     } else if passive || pushing {
         // A stance with no terrain under its plant has nothing to push against; driving it toward
@@ -1720,7 +1788,7 @@ fn drive(
         gait::set_motor(leg.assembly.hip, 0.0, 0.0);
         gait::set_motor(leg.assembly.knee, 0.0, 0.0);
     } else {
-        gait::drive_joint(leg.assembly.hip, hip_rate, torque, settings.servo_speed);
+        gait::drive_joint(leg.assembly.hip, hip_rate, hip_torque, settings.servo_speed);
         gait::drive_joint(leg.assembly.knee, knee_rate, torque, settings.servo_speed);
     }
 
@@ -1766,6 +1834,11 @@ fn drive(
         report.error = gait::distance(report.foot, target);
     }
     leg.gap = gait::distance(report.foot, leg.plant);
+
+    // What the next frame's support test will see: this leg carried the hull, and on which end of it.
+    leg.held = stance && !passive && (in_contact || plant_grip || capture);
+    leg.held_plus = report.hip.x >= balance.hull_x;
+    report.support = leg.support;
 
     report
 }
@@ -1872,6 +1945,9 @@ fn arm(creature: usize, settings: &config::Gait) -> Option<Walk> {
             replant_logged: false,
             rest_from: (0.0, 0.0),
             rest_active: false,
+            support: 1.0,
+            held: true,
+            held_plus: true,
         })
         .collect();
 
@@ -1931,6 +2007,11 @@ fn take_models(walk: &mut Walk, settings: &config::Gait) -> bool {
         leg.to = plant;
         leg.stance = true;
         leg.gap = f32::MAX;
+        // The support test starts from "this leg carries the hull", so a trot that arms already on one
+        // pair releases nothing on its first frame; an idle leg never carries anything.
+        leg.held = is_active(index, settings);
+        leg.held_plus = hip.x >= walk.hull_start.x;
+        leg.support = 1.0;
         leg.last_a1 = gait::body_angle(leg.assembly.thigh).unwrap_or(0.0);
         leg.last_a2 = gait::body_angle(leg.assembly.calf).unwrap_or(0.0);
         leg.rest_a1 = leg.last_a1;
@@ -2230,6 +2311,8 @@ fn log_frame(walk: &Walk, report: &[Report], held: Option<f32>) {
                 " CLAMP"
             } else if leg.reach_limited {
                 " REACH"
+            } else if leg.support < 0.999 {
+                " FREE"
             } else {
                 ""
             },
@@ -2265,7 +2348,7 @@ fn log_setup(walk: &Walk, settings: &config::Gait) {
         "hf_walkers: trot armed on {:#x}: {active}, stride {:.1}, period {:.1} s, duty {:.2}, \
          lift {:.1}, stance grip {} (gap {:.1}), pin {}, steps lead/trail {:+.2}/{:+.2} of stride, \
          stance pull {:.1} + lift {:.2} of reach, holds height {:.2} pitch {:.2} (rate {:.2}, bias \
-         {:+.0} deg), keys {}/{} (vk {}/{})",
+         {:+.0} deg, reference {}), hips release in {:.2} s, keys {}/{} (vk {}/{})",
         walk.creature,
         settings.stride,
         settings.period,
@@ -2282,6 +2365,11 @@ fn log_setup(walk: &Walk, settings: &config::Gait) {
         settings.pitch_gain,
         settings.pitch_rate_gain,
         settings.pitch_bias.to_degrees(),
+        match settings.pitch_reference {
+            config::PitchReference::Terrain => "terrain",
+            config::PitchReference::Arming => "arming",
+        },
+        settings.support_release_seconds,
         settings.left_key,
         settings.right_key,
         vk(settings.left_key.trim()),
@@ -3042,6 +3130,28 @@ fn a_stance_wish_stays_inside_the_leg_it_is_given_to() {
     assert_eq!(wish, Vec2 { x: -30.0, y: 14.0 });
     assert_eq!(offset, 2.0);
     assert!(!limited);
+}
+
+#[test]
+fn the_hip_releases_over_its_own_time_and_never_snaps() {
+    // A quarter-second release, at 60 frames per second: 4 % of the way per frame, full power gone
+    // after a quarter of a second - gradual, but quicker than the pitch can run away (26 deg/s in the
+    // 04:55 log needs a tenth of a second per degree).
+    let mut share = 1.0_f32;
+    for _ in 0..15 {
+        share = support_ramp(share, 0.0, 1.0 / 60.0, 0.25);
+    }
+    assert!((share - 0.0).abs() < 1e-5, "{share}");
+    assert!((support_ramp(1.0, 0.0, 1.0 / 60.0, 0.25) - (1.0 - 1.0 / 15.0)).abs() < 1e-4);
+
+    // It comes back the same way, and it stays in 0..1 whatever it is given.
+    assert!((support_ramp(0.0, 1.0, 1.0 / 60.0, 0.25) - 1.0 / 15.0).abs() < 1e-4);
+    assert_eq!(support_ramp(0.5, 1.0, 10.0, 0.25), 1.0);
+    assert_eq!(support_ramp(0.5, 0.0, 10.0, 0.25), 0.0);
+    assert_eq!(support_ramp(0.5, 1.0, 0.0, 0.25), 0.5);
+
+    // No time budget at all: it is the target, not a half-release for ever.
+    assert_eq!(support_ramp(1.0, 0.0, 1.0 / 60.0, 0.0), 0.0);
 }
 
 #[test]

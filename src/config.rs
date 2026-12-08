@@ -65,6 +65,7 @@
 //!     "pitch_rate_gain": 0.5,
 //!     "pitch_bias": 0.0,
 //!     "pitch_reference": "terrain",
+//!     "support_release_seconds": 0.25,
 //!     "thigh_cone_degrees": 45.0,
 //!     "calf_in_degrees": 90.0,
 //!     "calf_out_degrees": 45.0,
@@ -526,6 +527,17 @@ pub(crate) struct Gait {
     /// `terrain` the couple drives it into line with the ground before a pair runs out of reach, with
     /// `arming` the tilt is the pose it keeps.
     pub(crate) pitch_reference: PitchReference,
+    /// How long a stance hip takes to release its motor torque (and to take it back) when the other
+    /// end of the hull has no foot on the ground, in seconds; `0` never releases.
+    ///
+    /// A leg's hip is the only actuator whose reaction goes straight into the hull, so its torque
+    /// budget is also a torque *on the hull*. While both ends have feet that is a drive force, because
+    /// the opposite pair takes the reaction up through the pitch couple. With one end airborne there is
+    /// no second half, and the same torque only levers the hull over the pair that is left (2026-12-08:
+    /// the front pair lost the ground and the pitch ran 10.6 -> 33.7 degrees in 0.8 s). Releasing the
+    /// hip takes the drive force out instead of turning it into rotation; the walk resumes when the
+    /// other end finds the ground again. Short values are jolts, long ones let the tilt run.
+    pub(crate) support_release_seconds: f32,
     /// How far the thigh may swing either side of its arming angle, in degrees (the movement cone).
     pub(crate) thigh_cone_degrees: f32,
     /// How far the knee may fold inwards from its arming angle, in degrees (the 2 in the 2:1 cone).
@@ -569,6 +581,7 @@ impl Default for Gait {
             pitch_rate_gain: 0.5,
             pitch_bias: 0.0,
             pitch_reference: PitchReference::default(),
+            support_release_seconds: 0.25,
             thigh_cone_degrees: 45.0,
             calf_in_degrees: 90.0,
             calf_out_degrees: 45.0,
