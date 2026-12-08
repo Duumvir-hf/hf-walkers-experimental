@@ -115,8 +115,6 @@ struct Walk {
     /// The terrain height under the hull when the trot armed: the height hold keeps the hull's gap
     /// above the ground, not its absolute altitude, so a slope is followed instead of fought.
     hull_ground: f32,
-    /// The hull's x to hold while the trot stands still (its last walking place).
-    anchor_x: f32,
     /// The hull's own angle when the trot armed, for the tip guard.
     angle_start: f32,
 }
@@ -302,14 +300,9 @@ pub(crate) fn tick(config: &'static config::Config, dt: f32) {
             }
         }),
         hull_x: hull.map_or(walk.hull_start.x, |point| point.x),
-        anchor_x: walk.anchor_x,
     };
     // The stroke only runs while the cycle does: a trot that stands still must not drive the hull.
     let advance = if running && walk.ready { dt } else { 0.0 };
-    // While the gait runs the hull is *supposed* to move, so the idle hold follows it.
-    if let (Some(point), true) = (hull, advance > 0.0) {
-        walk.anchor_x = point.x;
-    }
 
     let mut report: Vec<Report> = Vec::with_capacity(walk.legs.len());
     for (index, leg) in walk.legs.iter_mut().enumerate() {
@@ -545,8 +538,6 @@ struct Balance {
     rise: f32,
     /// The hull's own x, so a leg knows which end of the body it stands on.
     hull_x: f32,
-    /// The x to keep while the trot stands still (the last place the gait left it).
-    anchor_x: f32,
 }
 
 /// How far a stance leg's foot wish moves to hold the hull's height and pitch.
@@ -790,23 +781,15 @@ fn drive(
             // has every foot a few units up while it settles — 2026-12-08, first battle: the holds
             // "corrected" a level hull, all four feet ended 1-5 units up, the hull rose 10.7 and
             // rolled -35 degrees in 1.5 s.
-            let correction = if engaged {
+            let correction = if engaged && advance > 0.0 {
+                // Only while the gait runs: standing still, the joints are braked and nothing is
+                // commanded, so the hull keeps exactly the pose it stopped in.
                 stance_correction(settings, balance, hull_delta, hip_now.x)
             } else {
                 0.0
             };
-            // Standing still, the legs also hold the hull's x. Nothing drives it while idle, but nothing
-            // holds it either: the struts are re-lengthed from the current anchors every frame and the
-            // motors switch off inside a small deadband, so a loaded hull creeps through the legs'
-            // articulation (2026-12-08: 5 units of idle drift with the foot targets still exactly on
-            // their plants). This is the same lever as the stroke, used as a position hold.
-            let hold = if advance > 0.0 {
-                0.0
-            } else {
-                -settings.hold_gain * (balance.hull_x - balance.anchor_x)
-            };
             Vec2 {
-                x: leg.plant.x - direction * leg.slide + hold,
+                x: leg.plant.x - direction * leg.slide,
                 y: leg.plant.y - lift - correction,
             }
         } else {
@@ -926,6 +909,13 @@ fn drive(
         // the plant only torques the hull around (the 16:44 log lifted it 12 units). Let it hang.
         gait::set_motor(leg.assembly.hip, 0.0, 0.0);
         gait::set_motor(leg.assembly.knee, 0.0, 0.0);
+    } else if advance <= 0.0 && stance {
+        // Standing still: brake both joints with the leg's own torque and command nothing else. The
+        // hull keeps the pose it stopped in, which is what "do not move until I do" means; a driven
+        // servo lets a loaded hull creep through the deadband, and 2026-12-08 it drifted 14 units and
+        // rolled the hull over while the user was idling.
+        gait::set_motor(leg.assembly.hip, 0.0, torque);
+        gait::set_motor(leg.assembly.knee, 0.0, torque);
     } else {
         gait::drive_joint(leg.assembly.hip, hip_rate, torque, settings.servo_speed);
         gait::drive_joint(leg.assembly.knee, knee_rate, torque, settings.servo_speed);
@@ -1088,7 +1078,6 @@ fn arm(creature: usize, settings: &config::Gait) -> Option<Walk> {
         last_log: 0.0,
         hull_start: Vec2 { x: 0.0, y: 0.0 },
         hull_ground: f32::NAN,
-        anchor_x: 0.0,
         angle_start: 0.0,
     })
 }
@@ -1104,7 +1093,6 @@ fn take_models(walk: &mut Walk) -> bool {
         y: hull.y,
     };
     walk.hull_ground = gait::ground_under(hull.x);
-    walk.anchor_x = hull.x;
     walk.angle_start = hull_angle(walk.creature).unwrap_or(0.0);
 
     let mut seen = Vec::new();

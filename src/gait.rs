@@ -1272,9 +1272,15 @@ fn foot_target(start: Vec2, lifted: Vec2, phase: Phase, progress: f32) -> Vec2 {
 }
 
 /// Drives one revolute at a commanded speed (the trot's PD output), clamped to `max_speed`.
+///
+/// A rate inside the deadband **brakes** the joint instead of letting it coast: `set_motor(0, torque)`
+/// asks for zero relative speed and the motor holds whatever it needs up to `torque`, so the loaded
+/// hull cannot creep through the leg while the servo thinks it has arrived (2026-12-08: an idle hull
+/// drifted 5-14 units with the foot targets still exactly on their plants, because a coasting joint in
+/// the deadband is free).
 pub(crate) fn drive_joint(joint: usize, rate: f32, torque: f32, max_speed: f32) {
     if !rate.is_finite() || rate.abs() < SERVO_DEADBAND {
-        set_motor(joint, 0.0, 0.0);
+        set_motor(joint, 0.0, torque);
         return;
     }
 
@@ -1284,7 +1290,8 @@ pub(crate) fn drive_joint(joint: usize, rate: f32, torque: f32, max_speed: f32) 
 /// Drives one revolute toward an angle error.
 pub(crate) fn servo_joint(joint: usize, error: f32, torque: f32, gain: f32, max_speed: f32) {
     if error.abs() <= SERVO_DEADBAND {
-        set_motor(joint, 0.0, 0.0);
+        // Brake, never coast (see `drive_joint`).
+        set_motor(joint, 0.0, torque);
         return;
     }
 
