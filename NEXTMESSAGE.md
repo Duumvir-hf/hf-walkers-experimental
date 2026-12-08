@@ -1,8 +1,55 @@
-# hf_walkers — the tilt patch #2 is BUILT, awaiting the play check (2026-12-08, after the play check of #1)
+# hf_walkers — patch #3 is BUILT, awaiting the play check (2026-12-08, after the 13:31 + 13:44 logs)
 
-**State: one build installed, not played (it supersedes the build below). Read the last two `###` of
-`docs/PHASE4-GAIT.md` (the authority) first; this file is the resume note.** `AGENTS.md` is stale on
-purpose (the user says it is for other people's LLMs).
+**State: one build installed, not played. Read the last three `###` of `docs/PHASE4-GAIT.md` (the
+authority) first; this file is the resume note.** `AGENTS.md` is stale on purpose.
+
+## "The legs were completely inactive" (13:31 and 13:44 logs) — SOLVED, cause found
+
+**Not a bad spawn.** Four armings per battle, and only 2 (13:31) / 1 (13:44) ever printed
+`trot walking: every foot is on its plant`. That latch starts the cycle *and* the holds
+(`advance = running && ready`), so the other armings gave a walker with **no stroke and no holds** -
+`hold +0.0`, `couple 0.0`, `rise` sinking to -10.7, `moved` -4.7 in 10 s.
+
+Cause: one pair's feet sat 4-20 units above their plants (`clr` 4.4/9.9/12.2/20.6) for the whole walk.
+The old `pushing` branch turned **both** motors off (right: driving them lengthens the leg and lifts the
+hull) and `gait::servo` re-syncs the strut length **every frame**, so the leg cannot droop either: the foot
+hangs, `gap > grip` for ever, `ready` never latches. Present in 13:31 **without** the release.
+
+The release stacked on top: `held` required contact, so a merely-late pair released the pair that was
+standing → 38/74 frames ` FREE` → all four hips free.
+
+## Patch #3
+
+* `held` = `stance && !passive && !idle` (a leg whose plant is on the terrain and in reach **can** carry).
+  The release only fires when the other end has nothing that can stand (all `passive`), and cannot cascade.
+* `pushing` now: hip torque **0 outright** (no ramp; nothing is carried) + **knee driven**, so the leg
+  unfolds downward to its plant with no reaction on the hull. Foot lands → latch → walk.
+* New diagnostic: `trot armed for N s but not walking: K of 4 feet are still off their plants (worst M
+  units away)`, once per arming. A stuck trot was previously silent.
+
+DLL `BDABE99C7AE1CC591E17327550F4344E2FD59416B1852E73825C529AD20D0F8F` (621 568 B), 147 tests,
+in `release\Modloader\mods\` + `163 Highfleet\Modloader\mods\`, **not committed yet at the time of
+writing**. Config unchanged from patch #2 (`pitch_bias 0.1`, `support_release_seconds 0.25`,
+`pitch_reference terrain`).
+
+## What the next log has to answer
+
+1. `trot walking` after **every** arming (it was 1-2 of 4). If `trot armed ... but not walking` appears,
+   it names how many feet and how far - send that with the frames around it.
+2. ` FREE` only on a pair that has really lost its ground (`passive`), not on a pair still lowering its feet.
+3. The tilt: `pitch` vs `tilt` in the tail, `couple` (near 0 with `pitch` growing = the stroke wins),
+   ` REACH` (no length left → `stance_pull`/`stride`, not gains).
+4. Patch #2's play check is still outstanding for `pitch_bias 0.1` (steady creep, was clockwise on A) and
+   for the release.
+
+## Next levers, in order
+
+1. `support_release_seconds` (0.25) - torque-vs-rotation; `0` off.
+2. `pitch_bias` (0.1) - the steady rear-up; `0.15` / `0.05`.
+3. `pitch_gain`/`pitch_rate_gain` (play 1.0/3.0) only after those two.
+4. Stride: if ` REACH` is common, scale `stance_pull` to what the leg sweeps.
+5. Arming: per-leg placement (or a slow rotation) would remove the hard drop from the highest-hip rule.
+
 
 ## Play check of patch #1 (the user's words)
 

@@ -2191,6 +2191,53 @@ carried on the last frame); the release line in the setup line says the time con
 **limp** at every hiccup, raise `support_release_seconds` (a longer ramp means the condition must persist
 before the torque is gone) or set `0`; if it still goes over, `pitch_bias 0.15` before any gain.
 
+### "The legs were completely inactive": a trot that never latched, and the release made it silent (2026-12-08, 13:31 + 13:44 logs)
+
+User: *"the last battle had its legs completely inactive. was it because of a bad spawn?"* **No - the
+arming was fine in both battles**, and the same stall is in the log that predates the release.
+
+What the two logs share: **four armings each, and only two (13:31) / one (13:44) of them ever printed
+`trot walking: every foot is on its plant`.** That latch is what starts the cycle *and* the holds
+(`advance = running && ready`), so every other arming gave a walker that stood on its plants with its
+motors reaching and **no stroke and no holds at all** - exactly "the legs did nothing". The last four
+seconds of the 13:44 log print `hold +0.0` and `couple 0.0` on all four legs while `rise` sinks to -10.7
+and the hull does not advance (`moved` -4.7 over 10 s).
+
+Why the latch never came: one pair's feet sat **4-20 units above their plants** (`clr` 4.4 / 9.9 / 12.2 /
+20.6) for the whole walk, and the reason they could not come down is the old `pushing` branch: a stance
+whose wish is *below* its foot has both motors turned off (correctly - driving it lengthens the leg and
+lifts the hull, the 14-unit arming lift), but `gait::servo` re-syncs each strut's length **every frame**,
+so the leg cannot droop under its own weight either. The foot hangs, `gap > grip` for ever, `ready` never
+latches, and nothing else runs. The same signature is in the 13:31 log (back feet 4.4-20.6 up, `moved`
+stalled at -3.5) **without** the release, so it is older than the release; it has never been diagnosed
+because a trot that does not latch logs nothing.
+
+The release then stacked on top of it: `held` required **contact**, so a pair that was merely late (plants
+fine, feet 4 units up) counted as "the other side cannot reach the ground" and the pair that *was* standing
+had its hips released. 38 of 74 frames in the 13:44 log are ` FREE`, and both pairs are motor-less.
+
+Two fixes, 147 tests:
+
+* **A late foot is not a missing foot.** The support test is `stance && !passive && !idle` - "this end has
+  a leg whose plant is on the terrain and inside its reach" - instead of requiring the foot to be on that
+  plant this frame. The release now only fires when the other end has genuinely nothing that can stand
+  (every leg `passive`: plant off the ground or out of reach), which is the somersault case it was built
+  for, and it cannot cascade (a released end still counts as present, so the release stops).
+* **A stance that has to lower its foot is driven, with the hip free.** `pushing` no longer turns both
+  motors off: the hip is released outright (nothing is carried, so there is no jolt to ramp) and the
+  **knee** drives the leg toward its plant, which unfolds the leg downward with no reaction on the hull.
+  The foot lands, `gap` closes, the latch fires, and the trot starts. Same reasoning as
+  `support_release_seconds`, applied to the other case where the hip's reaction works against the gait.
+
+Plus the diagnostic that would have named this in one read: **`trot armed for N s but not walking: K of 4
+feet are still off their plants (worst M units away)`**, once per arming.
+
+147 tests, DLL `BDABE99C...AD20D0F8F` (621 568 B).
+
+Watch in the next log: `trot walking` after **every** arming; ` FREE` only when a pair has really lost its
+ground (a `passive` leg), not on a pair that is still lowering its feet. If `trot armed ... but not
+walking` appears, it names the feet and the distance - send that with the frames around it.
+
 ## Damage and failure
 Legs are ordinary damageable parts.
 A destroyed thigh/calf breaks its chain; the controller drops that chain and keeps the rest walking,
