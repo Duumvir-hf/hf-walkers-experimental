@@ -153,6 +153,9 @@ struct Leg {
     /// This leg was carrying the hull on its last driven frame (a driven stance with the foot on the
     /// ground), and which end of the hull it stands on (`true` = the `+x` side of the hull).
     held: bool,
+    /// The leg's foot was on the ground on the last driven frame: the pitch couple needs one of these at
+    /// **each** end to be a couple at all (see `Balance::half_couple`).
+    touching: bool,
     held_plus: bool,
 }
 
@@ -379,7 +382,7 @@ pub(crate) fn tick(config: &'static config::Config, dt: f32) {
     // above the ground under the hull, so a slope is followed rather than fought. `rise` is positive
     // when the hull is *higher* than it armed, which is the sign `stance_correction` expects.
     let hull = crate::battle::creature_world_point(walk.creature);
-    let balance = Balance {
+    let mut balance = Balance {
         rise: hull.map_or(0.0, |point| {
             let ground = gait::ground_under(point.x);
             if ground.is_finite() && walk.hull_ground.is_finite() {
@@ -392,12 +395,19 @@ pub(crate) fn tick(config: &'static config::Config, dt: f32) {
         // hull sinking has a positive `vy` and a negative rate of rise.
         rise_rate: hull_velocity(walk.creature).map_or(0.0, |velocity| -velocity.y),
         hull_x: hull.map_or(walk.hull_start.x, |point| point.x),
+        half_couple: false,
     };
     // The stroke only runs while the cycle does: a trot that stands still must not drive the hull.
     let advance = if running && walk.ready { dt } else { 0.0 };
     // Settled and not walking: the legs hold the pose with their revolute limits. A brake sags under
     // load (the hull sank while the user idled) and a driven servo lets it creep; a hard limit cannot.
-    let idle = walk.ready && advance <= 0.0;
+    // Not while the pose is still wrong, though: a hull that is tilted or sunk but standing still has to
+    // be levelled by the holds, and the locks would freeze it where it is (2026-12-08 13:57: 12 degrees
+    // of nose-up appeared *while standing*, and every re-arm then kept it).
+    let idle = walk.ready
+        && advance <= 0.0
+        && pitch.abs() <= IDLE_LEVEL_LIMIT
+        && balance.rise.abs() <= IDLE_RISE_LIMIT;
 
     // Which ends of the hull are carrying it, from the last frame's reports. A stance leg's hip motor
     // reacts against the hull, so its whole torque budget ends up as a torque **on the hull**: with the
@@ -406,14 +416,21 @@ pub(crate) fn tick(config: &'static config::Config, dt: f32) {
     // pitch then ran 10.6 -> 33.7 degrees in 0.8 s). Releasing the hip while that is true takes the
     // drive force out instead of turning it into rotation.
     let (mut plus, mut minus) = (false, false);
+    let (mut touch_plus, mut touch_minus) = (false, false);
     for leg in walk.legs.iter() {
-        if !leg.held {
-            continue;
+        if leg.held {
+            if leg.held_plus {
+                plus = true;
+            } else {
+                minus = true;
+            }
         }
-        if leg.held_plus {
-            plus = true;
-        } else {
-            minus = true;
+        if leg.touching {
+            if leg.held_plus {
+                touch_plus = true;
+            } else {
+                touch_minus = true;
+            }
         }
     }
     // Nothing has reported carrying anything yet (the arming frames): give every leg its authority
@@ -423,6 +440,7 @@ pub(crate) fn tick(config: &'static config::Config, dt: f32) {
     } else {
         (true, true)
     };
+    balance.half_couple = !(touch_plus && touch_minus);
 
     let mut report: Vec<Report> = Vec::with_capacity(walk.legs.len());
     for (index, leg) in walk.legs.iter_mut().enumerate() {
@@ -473,18 +491,21 @@ pub(crate) fn tick(config: &'static config::Config, dt: f32) {
     }
     *MARKERS_AT.lock().unwrap_or_else(|error| error.into_inner()) = mem::game_clock();
 
-    // Latch the walk once every foot is down (or cannot be: an idle or passive leg). Until then the
-    // cycle and the stroke stay frozen and the legs only reach for their plants.
+    // Latch the walk once every foot is down (or cannot be: an idle or passive leg) **and the hull has
+    // levelled itself**. Until then the cycle and the stroke stay frozen and the legs only reach for
+    // their plants and correct the pose.
     if !walk.ready {
         walk.ready = report.iter().zip(walk.legs.iter()).all(|(entry, leg)| {
             entry.idle
                 || entry.passive
                 || leg.gap <= settings.stance_grip_gap * leg_scale(leg.ik.l1 + leg.ik.l2)
-        });
+        }) && pitch.abs() <= READY_LEVEL_LIMIT;
         if walk.ready {
-            log::info!("hf_walkers: trot walking: every foot is on its plant");
+            log::info!(
+                "hf_walkers: trot walking: every foot is on its plant and the hull is level"
+            );
         } else if walk.elapsed >= UNREADY_SECONDS && !walk.unready_logged {
-            // A trot that never latches is completely silent today, and that is exactly what "the legs
+            // A trot that never latches used to be completely silent, and that is exactly what "the legs
             // did nothing" looks like from the outside: no stroke, no holds, the motors only reaching.
             // 13:31 and 13:44 logs had four armings each and only two/one of them ever walking.
             walk.unready_logged = true;
@@ -502,9 +523,12 @@ pub(crate) fn tick(config: &'static config::Config, dt: f32) {
             }
             log::info!(
                 "hf_walkers: trot armed for {:.1} s but not walking: {off} of {} feet are still off \
-                 their plants (worst {worst:.1} units away); the cycle and the stroke wait for them",
+                 their plants (worst {worst:.1} units away) and the hull stands {:.1} deg out of line \
+                 (it may walk at {:.0}); the cycle and the stroke wait for it",
                 walk.elapsed,
-                walk.legs.len()
+                walk.legs.len(),
+                pitch.to_degrees(),
+                READY_LEVEL_LIMIT.to_degrees()
             );
         }
     }
@@ -563,6 +587,18 @@ const ARM_SPEED_LIMIT: f32 = 1.0;
 const ARM_RATE_LIMIT: f32 = 0.5;
 /// How long an armed trot may go without every foot on its plant before it says so, in game seconds.
 const UNREADY_SECONDS: f32 = 2.0;
+/// How level and how close to its arming height the hull must stand before the trot **starts walking**.
+///
+/// A trot that starts from a tilted pose walks tilted: the arming attitude is taken from the feet, so a
+/// hull that re-armed 10 degrees nose-up asks the couple for 10 degrees of correction from its first
+/// step, and the step is spent fighting instead of walking (2026-12-08 13:57: -10.3, -21.5, -29.2,
+/// -37.2, -40.2 on six successive armings). Standing still is exactly when the holds can fix that, so
+/// the cycle waits for it.
+const READY_LEVEL_LIMIT: f32 = 6.0_f32.to_radians();
+/// How level a **standing** trot must be before it lets go of the holds and locks its joints.
+const IDLE_LEVEL_LIMIT: f32 = 2.0_f32.to_radians();
+/// How far from its arming height a standing trot must be before it stops correcting its height.
+const IDLE_RISE_LIMIT: f32 = 1.0;
 
 /// The hull is at rest: slow enough, and not turning, for its feet to be planted and trusted.
 fn at_rest(creature: usize) -> bool {
@@ -1162,6 +1198,9 @@ struct Balance {
     rise_rate: f32,
     /// The hull's own x, so a leg knows which end of the body it stands on.
     hull_x: f32,
+    /// Only one end of the hull has a foot on the ground, so the pitch term is not a couple at all:
+    /// it is a single force that *lifts* that end. See `stance_correction`.
+    half_couple: bool,
 }
 
 /// How far a stance leg's foot wish moves to hold the hull's height and pitch.
@@ -1190,6 +1229,14 @@ struct Balance {
 ///
 /// Above `max_rise` the correction is never allowed to be negative, i.e. the couple keeps its
 /// downward half and loses its lifting half: see [`config::Gait::max_rise`].
+///
+/// **The ceiling is on the *height* half, not on the couple.** A couple rotates the hull: one end is
+/// pulled down while the other is pushed up, so it does not raise the hull on net, and clipping it
+/// removes the only way down for a hull that is nose-up *and* high - which is exactly how a walker
+/// ends up standing on its heels (2026-12-08 13:57, `walkersmall2`: `pitch` -4 -> -12.5 with `rise`
+/// +1 -> +5, every hold clipped to +0.0, then the leading feet 4-11 units in the air). The ceiling
+/// still applies to a **half** couple, where the one grounded end's term is a lift, which is what it
+/// was written for (2026-12-08 04:55).
 fn stance_correction(
     settings: &config::Gait,
     balance: Balance,
@@ -1198,17 +1245,24 @@ fn stance_correction(
     direction: f32,
     hip_x: f32,
 ) -> f32 {
+    let height =
+        settings.height_gain * balance.rise + settings.height_rate_gain * balance.rise_rate;
+    let height = if balance.rise > settings.max_rise {
+        height.max(0.0)
+    } else {
+        height
+    };
+
     let hold = settings.pitch_gain * (pitch - settings.pitch_bias * direction)
         + settings.pitch_rate_gain * pitch_rate;
-    let correction = settings.height_gain * balance.rise
-        + settings.height_rate_gain * balance.rise_rate
-        - hold.clamp(-HOLD_PITCH_LIMIT, HOLD_PITCH_LIMIT) * (hip_x - balance.hull_x);
-
-    if balance.rise > settings.max_rise {
-        correction.max(0.0)
+    let couple = -hold.clamp(-HOLD_PITCH_LIMIT, HOLD_PITCH_LIMIT) * (hip_x - balance.hull_x);
+    let couple = if balance.half_couple && balance.rise > settings.max_rise {
+        couple.max(0.0)
     } else {
-        correction
-    }
+        couple
+    };
+
+    height + couple
 }
 
 /// Whether a foot that has landed is far enough from the hip to carry the hull.
@@ -1595,9 +1649,11 @@ fn drive(
             // has every foot a few units up while it settles Р Р†Р вЂљРІР‚Сњ 2026-12-08, first battle: the holds
             // "corrected" a level hull, all four feet ended 1-5 units up, the hull rose 10.7 and
             // rolled -35 degrees in 1.5 s.
-            let correction = if in_contact && advance > 0.0 {
-                // Only while the gait runs: standing still, the joints are braked and nothing is
-                // commanded, so the hull keeps exactly the pose it stopped in.
+            let correction = if in_contact && !idle {
+                // The holds no longer wait for the cycle: a standing trot has to level itself and keep
+                // its height, because that is the only time a hull that armed tilted can be brought
+                // back (see `READY_LEVEL_LIMIT`). A locked (idle) leg skips them - its motors are off,
+                // so a correction there commands nothing.
                 stance_correction(settings, balance, pitch, hull_rate, direction, hip_now.x)
             } else {
                 0.0
@@ -1884,6 +1940,7 @@ fn drive(
     // battle: a pair that was merely late (feet 4 units up, plants fine) released the pair that was
     // standing, and then neither pair had a driven hip (13:44 log, 38 ` FREE` frames).
     leg.held = stance && !passive && !idle;
+    leg.touching = leg.held && (in_contact || plant_grip || capture);
     leg.held_plus = report.hip.x >= balance.hull_x;
     report.support = leg.support;
 
@@ -1994,6 +2051,7 @@ fn arm(creature: usize, settings: &config::Gait) -> Option<Walk> {
             rest_active: false,
             support: 1.0,
             held: true,
+            touching: true,
             held_plus: true,
         })
         .collect();
@@ -2058,6 +2116,7 @@ fn take_models(walk: &mut Walk, settings: &config::Gait) -> bool {
         // The support test starts from "this leg carries the hull", so a trot that arms already on one
         // pair releases nothing on its first frame; an idle leg never carries anything.
         leg.held = is_active(index, settings);
+        leg.touching = leg.held;
         leg.held_plus = hip.x >= walk.hull_start.x;
         leg.support = 1.0;
         leg.last_a1 = gait::body_angle(leg.assembly.thigh).unwrap_or(0.0);
@@ -2591,11 +2650,14 @@ mod tests {
         // The 2026-12-08 04:55 frame that started the somersault, on the back-left leg: `rise +6.8`,
         // pitch -8.3 degrees and falling at 9 degrees a second. The pitch term alone asks -5.7 there,
         // which cancels the height hold's +4.1 and lands the wish below the plant: a hull that is
-        // already out of its stance gets pushed higher by the leg meant to hold it.
+        // already out of its stance gets pushed higher by the leg meant to hold it. That frame had only
+        // the back pair on the ground, so the pitch term was a **half** couple - a lift - and the ceiling
+        // drops its lifting half.
         let high = Balance {
             rise: 6.8,
             rise_rate: 0.0,
             hull_x: 0.0,
+            half_couple: true,
         };
         let lifting = stance_correction(&free, high, -0.145, -0.156, 1.0, -16.4);
         assert!(lifting < -1.0, "{lifting}");
@@ -2609,6 +2671,42 @@ mod tests {
         let level = Balance { rise: 1.0, ..high };
         assert!(stance_correction(&settings, level, -0.145, -0.156, 1.0, -16.4) < 0.0);
         assert!(stance_correction(&settings, level, -0.145, -0.156, 1.0, 16.4) > 0.0);
+
+        // With a foot at **both** ends the pitch term is a couple: it rotates the hull instead of lifting
+        // it, so the ceiling leaves it alone even above it. Clipping it there is what left a nose-up
+        // hull with no way down (13:57 log, `walkersmall2`: every hold +0.0 at rise +3..+5 while the
+        // nose went from -4 to -12.5 and the leading feet ended 4-11 units up).
+        let both = Balance {
+            half_couple: false,
+            ..high
+        };
+        assert!(
+            stance_correction(&settings, both, -0.145, -0.156, 1.0, -16.4) < -1.0,
+            "a couple has to survive the ceiling"
+        );
+        // The ceiling is on the height hold's *lifting* half: a high hull may only be pulled down, and
+        // a sinking one may not be lifted while it is already above the ceiling.
+        let height_only = |balance: Balance| {
+            stance_correction(
+                &config::Gait {
+                    pitch_gain: 0.0,
+                    pitch_rate_gain: 0.0,
+                    height_rate_gain: 3.0,
+                    ..settings.clone()
+                },
+                balance,
+                0.0,
+                0.0,
+                1.0,
+                16.4,
+            )
+        };
+        assert!((height_only(both) - 0.6 * 6.8).abs() < 1e-4);
+        let sinking = Balance {
+            rise_rate: -2.0,
+            ..both
+        };
+        assert_eq!(height_only(sinking), 0.0);
     }
 
     #[test]
