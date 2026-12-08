@@ -56,10 +56,11 @@ const KNEE_FOLD: f32 = 140.0;
 /// How far the knee may unfold from its arming pose, in degrees.
 ///
 /// The deployed pose is the L (the calf is 90 degrees from the thigh), so straight is 90 degrees away
-/// and this stops 20 short of it — the "nearly straight, not broken" range. The old movement cone
-/// allowed `calf_out` 130, which is 40 degrees *past* straight; the knee inverts there and the leg
-/// snaps.
-const KNEE_UNFOLD: f32 = 70.0;
+/// and this stops 15 short of it — nearly straight, and still impossible to invert. The old movement
+/// cone allowed `calf_out` 130, which is 40 degrees *past* straight; the knee inverts there and the leg
+/// snaps. `battle::limit_joint` writes this into the **joint** as well, so the aim cone in the config
+/// cannot loosen it: widening only `calf_out_degrees` past this value does nothing at all.
+const KNEE_UNFOLD: f32 = 75.0;
 /// Half the band a joint is locked into while the trot stands still, in radians (about 2.9 degrees).
 ///
 /// The pose is held by the revolute limits themselves, not by a motor torque, so the hull cannot sink
