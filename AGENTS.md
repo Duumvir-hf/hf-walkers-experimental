@@ -151,6 +151,95 @@ A part with `Body+0x178 == 0` is mounted and has no body; only parts whose maste
 10. **A stance that is driven toward an unreachable or airborne plant throws the hull.** That is why a leg
     goes `passive` instead: no motors, no pin, no stroke.
 
+## The one remaining problem: it is too slow (2026-12-08)
+
+The gait works and the ship walks, but the speed is roughly **half of what the config asks for**, in every
+configuration tried. This is now the whole remaining problem.
+
+Measured, on logs that were otherwise clean:
+
+| commanded | delivered | ratio |
+|---|---|---|
+| 3.33 u/s (`stance_pull 5.5`, period 3) | 2.09 u/s | 63 % |
+| 5.0 u/s (`stance_pull 5.5`, period 2) | 3.0-3.9 u/s | ~70 % |
+| 10 u/s (`stance_pull 23`, period 3) | 3.17 u/s | 32 % |
+| 4.75 u/s (`stride 19`, period 4, `stance_pull 10.5`) | unmeasured | - |
+
+The ratio is a **constant fraction**, not a constant deficit, which is the single most useful clue: it rules
+out "the hull is too heavy to go faster" and points at something taking a share of every stroke.
+
+### Every suspicion of the cause of the slow speed
+
+Ordered by how much evidence supports each. **All of them are unproven**; several are mutually exclusive.
+
+1. **The pin loses the foot at speed.** Measured on the `stance_pull 23` log: during a stance the foot advances
+   0.81 of what the hip does, so most of the stroke drags the foot instead of the hull. At the low stroke the
+   foot was nailed (3.2 units of drift over 59 s) and the hull was *slower*. The delivered speed plateaus at
+   ~3.2 u/s across every configuration, which is what a holding limit looks like.
+2. **`drifted_plant` hides (1) by moving the goalposts.** It re-anchors the plant onto the foot whenever the
+   foot is more than `foot_capture` from it, and every re-anchor sets the stroke's `slide` back to 0, so the
+   stroke restarts from the slipped position. The design notes say this repair is for a foot that slid
+   *behind* its anchor; the code never checks which way it slid. It is also logged once per leg, so the log
+   cannot show how often it happens. **Do not add the direction check before the pin can hold**: it would
+   turn the slip into a dead stop (no anchor, no stroke).
+3. **Only one pair's stroke reaches the hull.** Over 59 s the hull advanced 6.3 units per cycle where the two
+   stances ask 11 (2 x 5.5). The pairs are half a cycle apart with `duty 0.55`, so they overlap for 0.05 of a
+   cycle - almost never two legs driving at once. A higher `duty` is untested.
+4. **The stroke is larger than the leg can sweep.** Above `stance_pull` ~12 the wish goes past the leg's length
+   (`reach` 1.0-1.6 in the frame log) and the extra stroke is simply not reachable. That is why raising
+   `stance_pull` from 7.7 to 23 bought only +50 %.
+5. **The plants are planned to 90 % of reach, not to the leg's length.** `PLANT_MARGIN` 0.90 leaves ~4 units per
+   side unused on purpose (room for the holds). It caps the stride, and therefore the sweep, at 12.4 units
+   when the leg can physically do 16.3.
+6. **The hull arms too high, which shrinks that room further.** `spawn_clearance` is measured from the hull's
+   lowest point, not from the legs, so the hips land at 0.79-0.90 of the leg's reach; every unit of height
+   costs ~1.2 units of horizontal room. The temporary `ARM_EXTENSION` clamp corrects this to 0.74 by moving
+   the hull, which is why the clamp looks like it works.
+7. **The arming ignores the ground's tilt.** The hull is placed level, so on sloping ground one pair is always
+   at its extreme (0.90 against 0.68 measured) and only that pair limits the stride in one direction. This is
+   also why A and D behave differently.
+8. **The struts are the transmission.** `strut_hz` 1.0 lets the stroke leak into the leg's spring (the foot
+   rides with the hull, 0.81); 6.0 transmits it but the per-frame strut length servo hoists the hull until it
+   leaves its legs' reach. The usable band looks narrow and is only three points wide so far (1 / 3 / 6).
+9. **The holds share the same wish as the stroke.** The height and pitch corrections are added to the stance
+   wish, so part of every stroke's displacement is spent holding the hull up or down rather than moving it.
+   Untested: run with `height_gain 0` and `pitch_gain 0` on flat ground and see whether the speed rises.
+10. **Cleared, do not re-investigate:** joint power and speed (`torque_scale` 12 with `servo_speed` 4 changed
+    nothing and threw the hull), and the stroke pausing because a foot left its anchor (`on_anchor` was true on
+    100 % of stance frames in the log it was checked on, and the feet were within 0.5 units of the ground).
+
+### Edge cases that are still undiagnosed
+
+Sporadically the ship **tilts or jumps** instead of walking, and the visible behaviour does not identify the
+cause - in every case investigated so far the log *did* show it, but only in numbers that took a specific
+comparison to read (the `foot/hip` ratio, `reach` over 1.0, `rise` climbing with `pitch`, plants behind their
+hips). So:
+
+* The current diagnostics are **not enough to catch these on sight**. When one happens, the useful additions
+  would be: log every `drifted_plant` re-anchor (not once per leg), log the pin's per-frame correction and the
+  residual it could not take, and log the plant-to-foot distance at every stance transition.
+* Known triggers already found and guarded: plants that hang above the terrain; a landing behind the hip; a
+  landing folded under the hip; arming a hull that is still moving; the hull climbing out of its legs' reach
+  (this one stands the trot down instead of letting it tumble).
+* Known *un*guarded trigger: re-arming while the hull is in the air or inverted. It is rare because the
+  `at_rest` gate needs a stationary hull, but a hull that has tipped and come to rest can still arm with its
+  feet in the air.
+
+## Flat ground is on, and it matters
+
+The installed config has **`flat_ground: true`**, so every play test so far has been on **generated flat
+ground**: `terrain.rs` hooks `generateCityLandscape` and zeroes the two noise amplitudes
+(`LVL_LANDSCAPE_L1` noise and `LVL_LANDSCAPE_HILL` cosine hills).
+
+That does not mean the ground is smooth. The walkable surface is the **brick** layer, and its top faces vary
+by up to several units per brick, which is why the logs show `ground` values drifting by 5-7 units across a
+walk and why the user reports "a slight corner of the terrain mesh". Every plant, `reach` and arming
+measurement in this file includes that brick variation.
+
+Turn it off and the battle keeps the game's own hills (hundreds of units of amplitude). The gait has never
+been tested on them, and the `PLANT_MARGIN`, `stance_grip_gap` and arming-height reasoning above will not hold
+there: expect plant searches to fail far more often and the hull to arm at extreme extensions.
+
 ## Where the work stands
 
 **The walking logic is *probably* finished - `probably` is the load-bearing word (user, 2026-12-08).**
@@ -174,26 +263,20 @@ The tuned values that produced the current behaviour (installed play config, not
 | `spawn_clearance` | 6.5 | arms near 0.74 of the legs; the floating clamp catches the rest |
 | `stance_pull` above ~12 | — | the wish goes past the leg's length (`reach` 1.0-1.6) and the stroke is wasted |
 
-Open items, in the order the evidence puts them:
+What is left, now that speed has its own section above:
 
-1. **The pin loses at speed.** Measured 2026-12-08: during a stance the foot advances 0.81 of what the hip
-   does, so most of the stroke drags the foot instead of the hull. Every knob plateaus at ~3.2 u/s because
-   that is where the pin stops holding. `drifted_plant` silently re-anchors the plant onto the slipping foot
-   (and resets the stroke), so the failure is repaired by moving the goalposts; the design notes say that
-   repair is only for a foot that slid *behind* its anchor, but the code never checks the direction.
-   Do not add that direction check before the pin can hold - it converts the slip into a dead stop.
-2. **The arming is level while the ground is not**, so one pair always arms near its extremes (0.90 against
-   0.68) and A and D behave differently. Placing and tilting the arming pose from the legs' geometry is the
-   fix; `ARM_EXTENSION` (0.74) is the temporary clamp, and it teleports the hull by up to 6.7 units when a
-   re-arm catches the hull high.
-3. **The capture snap is an impulse**: the foot is teleported onto the surface and the hull follows through
-   the fixed leg length. Ramping it (a fraction of a unit per frame) is the code-side version of what
-   `foot_capture 1.5` does with a blunt limit.
-4. Replace the teleport pin with a real b2 distance joint to the ground. This is the intended end state and
-   it subsumes items 1 and 3.
+1. **Fix the speed** - see *The one remaining problem* above, which lists every suspicion in evidence order.
+   The two code-level candidates are the pin (it loses the foot at ~3.2 u/s) and the plant margin / arming
+   height that keep the stride short.
+2. **Place and tilt the arming pose from the legs' geometry.** The hull is placed level from
+   `spawn_clearance`, so on uneven ground one pair always arms near its extremes (0.90 against 0.68) and A and
+   D behave differently. `ARM_EXTENSION` (0.74) is the temporary clamp, and it teleports the hull by up to 6.7
+   units when a re-arm catches the hull high - that teleport is one of the "ship freaks out" reports.
+3. **Ramp the capture snap** instead of teleporting the foot onto the surface: the hull follows through the
+   fixed leg length, which is the small upward hop at every plant that `foot_capture 1.5` only blunts.
+4. Replace the teleport pin with a real b2 distance joint to the ground. This is the intended end state and it
+   subsumes items 1 and 3.
 5. The far pair (`m_z` render offset), claw/clawed support, and the gear gate / damage fallback / release for
    a finished feature.
-
-Set `verbose_logging: true` and `gait.draw_targets: true` while iterating; both are off in the shipped config.
 
 Set `verbose_logging: true` and `gait.draw_targets: true` while iterating; both are off in the shipped config.
