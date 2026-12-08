@@ -1,7 +1,46 @@
-# hf_walkers — patch #4 is BUILT, awaiting the play check (2026-12-08, after the 13:57 log)
+# hf_walkers — patch #5 is BUILT, awaiting the play check (2026-12-08, after the 14:21 log)
 
-**State: one build installed, not played. Read the last four `###` of `docs/PHASE4-GAIT.md` (the
+**State: one build installed, not played. Read the last five `###` of `docs/PHASE4-GAIT.md` (the
 authority) first; this file is the resume note.** `AGENTS.md` is stale on purpose.
+
+## 14:21 log: medium rig GOOD, `walkersmall2biglegs2` BAD
+
+* Medium (`FAST_A`, 24.1 legs, hips 35 apart): `trot walking ... level` 2 s after arming, stance `err`
+  0.5-1.6, holds +-1-2, walked. User: *"the medium legs work perfectly fine"*. **Do not disturb it.**
+* Wide rig (`HEAVY`, 47.5 legs, **hips 107 apart = 2.25x the leg**): the pitch lever `hip_x - hull_x` is
+  **54**, so 5 deg of pitch asked for a **23-unit** wish offset (half the leg); the wish hit the reach
+  circle, the leg went straight (`err` 36), and a straight pinned leg is a strut that drags the hull ->
+  the leading pair ends beyond reach -> stand down -> re-arm (`-0.0 -> -10.3 -> ... -> -40.2` in the
+  13:57 log; `standing down: the hull climbed out of its legs' reach` here).
+
+## Patch #5
+
+`stance_wish` caps the **hold** by the room the leg has at its **plant's x** (working range
+`PLANT_MARGIN` = 0.90 of the leg) instead of capping the wish by the reach afterwards. Lengthening runs out
+first (shortening is cheap), so the couple keeps its downward half, loses what the leg cannot give, and the
+leg stays articulated. Medium rig unaffected (its holds are far inside the room).
+
+DLL `D24AB929DC0E3FDB8DE903566869EB55826CAD68D186F9EDD930D10C266D901D` (622 080 B), 147 tests, in
+`release\Modloader\mods\` + `163 Highfleet\Modloader\mods\`. Config unchanged (stride 14, stance_pull 7.7,
+pitch_bias 0.1, support_release_seconds 0.25, pitch_reference terrain).
+
+## What the next log has to answer
+
+1. On the wide rig: does the leading pair still go out of reach, and is ` REACH` still routine?
+   `hold` should now stay inside ~+-10 on that rig and the stance `err` should stay small (a jammed leg
+   reads 20-40).
+2. Does it still stand down / re-arm at increasing angles?
+3. If it still loses the pair, the levers in order: `spawn_clearance` 6.5 -> 4.0 (arms both pairs lower,
+   more articulation), `pitch_gain`/`pitch_rate_gain` 1.0/3.0 -> 0.6/1.5 (the couple is over-geared for a
+   long beam), or longer legs. **The medium rig needs none of it - keep its config working.**
+
+## Next levers, in order
+
+1. `spawn_clearance` down for the wide rig (see above).
+2. `pitch_gain`/`pitch_rate_gain` down for the wide rig.
+3. `support_release_seconds` (0.25) / `pitch_bias` (0.1) tuning.
+4. If ` REACH` is common on the medium rig too, `stance_pull` down again (it scales with the leg).
+
 
 ## The 13:57 log (`walkersmall2`): "stepping in place 5 s, then the nose lifted again"
 

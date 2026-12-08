@@ -2289,6 +2289,43 @@ stop being routine. If the nose still creeps while both pairs are down, the numb
 `rise` and `hold` on the two ends - `hold` near +-5 with a small `pitch` means the **rate** term is doing
 it (`pitch_rate_gain 3.0`), and that is the next thing to cut.
 
+### The wide rig: the pitch couple was asking for half a leg (2026-12-08, 14:21 log)
+
+`Highfleetcracked_2026-12-08_14-21-20.log`. User: *"first battle was a great success, the medium legs work
+perfectly fine. the last battle was quite bad, the leading legs still get put out of reach. i am using
+walkersmall2biglegs2. it's got quite a sizeable span between the legs."*
+
+The medium rig is fine in the log - `trot walking: every foot is on its plant and the hull is level` two
+seconds after arming, feet tracking (stance `err` 0.5-1.6), holds +-1-2 units, `moved` climbing - and the
+wide rig is not. The geometry, from the arming and frame lines:
+
+| rig | hip span | leg | ratio |
+|---|---|---|---|
+| medium (`FAST_A`) | 35 units | 24.1 | 1.46 |
+| `walkersmall2biglegs2` (`HEAVY`) | **107 units** | 47.5 | **2.25** |
+
+So a 1 degree pitch moves each hip **0.93 units** vertically, and the arming left the high pair at
+`hip 42.7 (0.90 of its legs)` after the reachability clamp - about 4.7 units of articulation at that end.
+The pitch term scales with `hip_x - hull_x`, which on this rig is **54 units**, so 5 degrees of error asked
+for a **23-unit** wish offset - half the leg. The frame lines show exactly that:
+`reach 0.95 hold -22.9 REACH`, `err 35.9`, and a wish 22 units below the plant. The wish was clamped onto
+the reach circle, the servo held the leg **straight**, and a straight pinned leg is a strut: the pin drags
+the hull wherever the leg points, which is how the leading pair ends beyond reach and the trot stands down.
+
+Fix: `stance_wish` now caps the **hold** by the room the leg has at its **plant's own x** (the working
+range is `PLANT_MARGIN`, 0.90 of the leg), instead of capping the wish by the reach afterwards. Lengthening
+is what runs out first (shortening is cheap - a leg can fold), so the couple keeps its downward half and
+loses the half the leg cannot give, and the leg stays articulated instead of becoming a strut. On the
+medium rig the holds are +-1-2 units, far inside the room, so nothing changes there.
+
+147 tests, DLL `D24AB929...C266D901D` (622 080 B). Shipped config unchanged from patch #4.
+
+**This rig is at the edge of what the controller can walk**: hips 2.25 leg lengths apart means 10 degrees of
+pitch is 9.3 units of leg travel per end, which is more than the articulation an arming at 0.90 leaves. If
+the next log still loses the pair, the levers are, in order: `spawn_clearance` **down** (6.5 -> 4.0 arms
+both pairs lower, giving the couple room), `pitch_gain`/`pitch_rate_gain` **down** (0.6/1.5 - the couple is
+over-geared for a long beam), or longer legs. The medium rig needs none of it.
+
 ## Damage and failure
 Legs are ordinary damageable parts.
 A destroyed thigh/calf breaks its chain; the controller drops that chain and keeps the rest walking,
