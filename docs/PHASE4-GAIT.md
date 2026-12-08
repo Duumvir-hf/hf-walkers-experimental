@@ -1611,6 +1611,36 @@ What the next check must answer:
 2. Does a swinging foot still clear the ground (`clr` peaking near `lift`), or does the 45-degree tuck
    clip it and drag?
 
+### An airborne stance leg was lifting the hull (2026-12-08, 03:43 log)
+
+`Highfleetcracked_2026-12-08_03-43-23.log` (build `3AD55E8…`, four battles). The user: *"in one of the
+battles, i still had one of the walker's halves go up into the air, no clue why"* and *"it's still a very
+slow crawl"*.
+
+**The half in the air** is the arming settle of one battle: at t=0.5 the front pair were `stance` with
+their feet 4.2 above the ground and their plants on it, so each leg was *lengthening* toward a plant it
+had not reached; the reaction lifted the front half of the hull while the back pair held — `pitch 0 ->
+-28`, the front feet `clr 4 -> 14`, `reach 1.35`, both front legs `passive (plant out of reach)`, the
+hull hanging off the back pair. Gravity would have brought those feet down; the motors carried the hull
+up instead.
+
+Change: **a stance whose foot is not in contact never pushes** (`pushing` in `drive`): if the wish is
+*below* an airborne foot, the leg coasts and only takes over once the foot touches the bricks.
+
+**The speed** measured 2.47 / 2.86 / 3.0 / 3.7 u/s against the 5 u/s `stride/period` asks for, and the
+stance `err` grows to 5-11 by the end of a stance: the wish slides away and the hull does not follow.
+The stroke's force is the *motor torque* (`leg_torque x torque_scale` = 400 x 4), not the pin (the pin
+holds the foot at the plant; it is the servo that drags the hull), so the play config now runs
+`torque_scale` **10.0** - 2.5x the drive authority, the one lever the docs had already named
+(`stance_pull` is the asked rate, not the authority; `servo_speed` 2.0 may be the next one).
+
+What the next check must answer:
+
+1. Speed: does `moved`/second climb toward 5 in a 10 s straight walk?
+2. Anything violent at 10x: a hull thrown at a cycle boundary, or the holds overshooting (they use the
+   same motors).
+
+
 
 
 
