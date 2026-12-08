@@ -1268,14 +1268,6 @@ What the next check must answer:
 
 ## Damage and failure
 
-
-
-
-
-
-
-## Damage and failure
-
 Legs are ordinary damageable parts.
 A destroyed thigh/calf breaks its chain; the controller drops that chain and keeps the rest walking,
 and the hull may sag.
