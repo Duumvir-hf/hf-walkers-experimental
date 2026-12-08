@@ -669,6 +669,30 @@ where
     (gait::distance(hip, moved) < gait::distance(hip, plant)).then_some(moved)
 }
 
+/// Where a stance's anchor belongs once its foot has drifted: on the ground where the foot stands.
+///
+/// The pin and the holds are both gated on how far a foot is from its **plant**, so a foot that slides
+/// behind its anchor while still bearing the hull loses the pin, the stroke and the height/pitch hold
+/// at once, and nothing is left that can pull the hull back down: 2026-12-08, walking toward -x, the
+/// back-left foot sat on the bricks (`clr 0.1`) with `err` 5 -> 7 and `hold +0.0`, its reach climbed
+/// 0.91 -> 0.99, and the hull rode 10 units up out of its stance until every leg was `passive (plant
+/// out of reach)` with its foot 15-34 units from the target. Re-anchoring where the foot really is
+/// keeps the stance a stance.
+///
+/// Only a foot that is **on the ground** is re-anchored (within `capture` of the surface), so this can
+/// never drag a foot that is in the air.
+fn drifted_plant(plant: Vec2, foot: Option<Vec2>, ground: f32, capture: f32) -> Option<Vec2> {
+    let foot = foot?;
+    if !ground.is_finite() || ground - foot.y > capture {
+        return None;
+    }
+
+    (gait::distance(foot, plant) > capture).then_some(Vec2 {
+        x: foot.x,
+        y: ground,
+    })
+}
+
 /// A plant that reads above its own terrain is put back on it, when the offset is close enough to be
 /// a footing rather than a different step.
 ///
@@ -933,19 +957,29 @@ fn drive(
     }
     leg.stance = stance;
 
-    // A plant the live hip has stretched the leg onto its limit is re-planned onto the terrain under
-    // it, and one that reads above its own terrain is put back on it: either, left alone, is a stance
-    // pinned to a foot that carries nothing (see `kept_plant` and `grounded_plant`).
+    // Where the foot really is, and the terrain under it: the anchor repair and the stance's contact
+    // test both need it (the pin and the holds are gated on contact, not on the anchor distance).
+    let live_foot = gait::foot_world(leg.assembly.calf, leg.ik.foot_shift);
+    let live_ground = live_foot.map_or(f32::NAN, |foot| gait::ground_under(foot.x));
+
+    // A stance's anchor follows the foot: a foot that has drifted behind its plant while still
+    // bearing the hull is re-anchored where it stands, a plant the live hip has stretched the leg onto
+    // its limit is re-planned nearer, and one that reads above its own terrain is put back on it.
+    // Left alone each of them ends the same way, with a stance that carries nothing
+    // (see `drifted_plant`, `kept_plant` and `grounded_plant`).
     if stance && !idle {
         let reach_now = leg.ik.l1 + leg.ik.l2;
         let hip_now = gait::hip_point(leg.assembly).unwrap_or(leg.plant);
         let ground = gait::ground_under(leg.plant.x);
-        let repair = kept_plant(hip_now, leg.plant, reach_now, |at| gait::ground_under(at))
-            .map(|kept| {
-                (
-                    kept,
-                    "re-planted nearer (the hull stretched it out of reach)",
-                )
+        let repair = drifted_plant(leg.plant, live_foot, live_ground, settings.foot_capture)
+            .map(|moved| (moved, "re-anchored at its foot (it drifted off the plant)"))
+            .or_else(|| {
+                kept_plant(hip_now, leg.plant, reach_now, |at| gait::ground_under(at)).map(|kept| {
+                    (
+                        kept,
+                        "re-planted nearer (the hull stretched it out of reach)",
+                    )
+                })
             })
             .or_else(|| {
                 grounded_plant(leg.plant, ground, settings.foot_capture).map(|down| {
@@ -963,6 +997,11 @@ fn drive(
                     leg.corner.map_or("?", |corner| corner.label()),
                     gait::distance(leg.plant, plant)
                 );
+            }
+            if plant != leg.plant {
+                // The anchor moved: the stroke is measured from it, and a foot that drifted is a
+                // stance that starts again from where it stands.
+                leg.slide = 0.0;
             }
             leg.plant = plant;
         }
@@ -1004,14 +1043,25 @@ fn drive(
         // applied most of itself in one frame after arming mid-stance (2026-12-08: the hull was
         // dragged 5 units and rolled 34 degrees with no key held).
         if planted {
-            let engaged = leg.gap <= settings.stance_grip_gap;
+            // Two gates, because they answer different questions:
+            //
+            // * the **stroke** only runs from a foot that is still on its plant (`on_anchor`), since a
+            //   target sliding away from a foot that has already drifted would yank the hull;
+            // * the **holds** only need the foot to be on the **ground**. A foot that slid behind its
+            //   anchor is still carrying the hull, and gating the holds on the anchor left such a leg
+            //   with no pin, no stroke and no hold at all: 2026-12-08, `clr 0.1` with `hold +0.0` and
+            //   `err` 7, and the hull rode 10 units up out of its stance until every leg was out of
+            //   reach. The anchor itself is re-taken at the foot by `drifted_plant`.
+            let clearance = live_ground - live_foot.map_or(f32::NAN, |foot| foot.y);
+            let in_contact = clearance.is_finite() && clearance <= settings.stance_grip_gap;
+            let on_anchor = leg.gap <= settings.stance_grip_gap;
             let reach = leg.ik.l1 + leg.ik.l2;
             let scale = if reach > 1.0 {
                 (reach / REFERENCE_REACH).clamp(0.5, 3.0)
             } else {
                 1.0
             };
-            if engaged {
+            if on_anchor {
                 let stance_seconds = (duty * settings.period).max(1e-3);
                 let span = settings.stance_pull * scale;
                 leg.slide = (leg.slide + span / stance_seconds * advance).min(span);
@@ -1032,7 +1082,7 @@ fn drive(
             // has every foot a few units up while it settles — 2026-12-08, first battle: the holds
             // "corrected" a level hull, all four feet ended 1-5 units up, the hull rose 10.7 and
             // rolled -35 degrees in 1.5 s.
-            let correction = if engaged && advance > 0.0 {
+            let correction = if in_contact && advance > 0.0 {
                 // Only while the gait runs: standing still, the joints are braked and nothing is
                 // commanded, so the hull keeps exactly the pose it stopped in.
                 stance_correction(
@@ -2159,6 +2209,33 @@ fn a_plant_takes_its_height_from_its_own_x() {
     assert!(
         (plant.y - (10.0 + plant.x)).abs() < 1e-3,
         "{plant:?} is not on the slope"
+    );
+}
+
+#[test]
+fn a_foot_that_drifted_while_bearing_the_hull_is_re_anchored_where_it_stands() {
+    let plant = Vec2 { x: 100.0, y: 180.0 };
+    let on_ground = |foot: Vec2| foot.y;
+
+    // A foot six units behind its anchor, on the bricks: the anchor moves onto it.
+    let foot = Vec2 { x: 94.0, y: 180.5 };
+    let moved = drifted_plant(plant, Some(foot), on_ground(foot), 3.5).expect("re-anchored");
+    assert_eq!(moved, Vec2 { x: 94.0, y: 180.5 });
+
+    // Close enough for the pin to reel in: leave the anchor alone.
+    let foot = Vec2 { x: 98.0, y: 180.2 };
+    assert_eq!(drifted_plant(plant, Some(foot), on_ground(foot), 3.5), None);
+
+    // A foot in the air is never re-anchored, however far it has drifted: that would plant a plant the
+    // foot never reached (the 2026-12-08 fling).
+    let foot = Vec2 { x: 90.0, y: 172.0 };
+    assert_eq!(drifted_plant(plant, Some(foot), 180.0, 3.5), None);
+
+    // No foot, no terrain: nothing to anchor to.
+    assert_eq!(drifted_plant(plant, None, 180.0, 3.5), None);
+    assert_eq!(
+        drifted_plant(plant, Some(Vec2 { x: 90.0, y: 180.0 }), f32::NAN, 3.5),
+        None
     );
 }
 
