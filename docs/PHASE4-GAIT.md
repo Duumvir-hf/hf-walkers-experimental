@@ -1296,6 +1296,38 @@ What the next check must answer:
 1. Idle after arming and after a stop: does `moved` stay within a unit or so instead of climbing?
 2. Any visible pull-back at the moment the key is released (the hold engaging)? `hold_gain` down if so.
 
+### The idle creep was the servo deadband coasting (2026-12-08, 02:03 log)
+
+`Modloader\logs\Highfleetcracked_2026-12-08_02-03-38.log` (build `5DA5A562…`, `walkersmall2`): the user
+reports the ship **still drifts while idle** and the knee **still snaps backwards**.
+
+* The `hold_gain` build did not stop it: `moved` ran 0 -> +3.3 -> +5.6 -> **+14.7** while `standing`
+  (no key), the pitch went to **-34** (tip guard) and the leading pair ended `passive` with `reach
+  1.14`. The x hold asked for a -14-unit wish offset, but the legs were already at 0.91-1.03 of their
+  reach, so it had no authority left — it was fighting a drift it could not reverse.
+* **The hole is the deadband.** `drive_joint`/`servo_joint` answered an error inside `SERVO_DEADBAND`
+  (0.01 rad) with `set_motor(joint, 0.0, 0.0)` — motor speed 0 **and torque 0**, i.e. coast, not brake.
+  Combined with the struts being re-lengthed from the current anchors every frame, a loaded leg has
+  nothing holding its angle, so the hull walks through the deadband a little at a time.
+* The earlier `-133` degree knee was the same story (the leg being stretched by a hull that was
+  creeping); the joint range added in the previous build is in place (the log now peaks at -63 degrees,
+  inside the 70 limit), but the hull was still moving.
+
+Changes in this build (`BCA821CF…`, 126 tests):
+
+* **A deadband command brakes instead of coasting**: `set_motor(joint, 0.0, torque)` asks for zero
+  relative speed with the leg's own torque, so the joint holds instead of going free. Fixed in both
+  `drive_joint` and `servo_joint`.
+* **Standing still is nothing but a brake**: while `advance == 0` a stance leg commands no servo, no
+  stroke and no hold corrections — the joints are braked with the leg torque and the pose is kept. The
+  `hold_gain` key is removed again (it was a workaround for exactly this and had no authority).
+
+What the next check must answer:
+
+1. Idle after arming and after a stop: does `moved` stay put (within a unit) and `pitch` stay flat?
+2. Does the knee stay whole while idle? The `calf` column should never pass 70 on the unfold side.
+3. Does walking still start cleanly from the brake (the first step is not stiff)?
+
 ## Damage and failure
 
 Legs are ordinary damageable parts.
