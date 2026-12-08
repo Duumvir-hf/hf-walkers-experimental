@@ -153,10 +153,11 @@ A part with `Body+0x178 == 0` is mounted and has no body; only parts whose maste
 
 ## Where the work stands
 
-**The walking logic is probably finished (user, 2026-12-08).** The gait walks, holds its height and its
-terrain tilt, keeps its feet planted, and no longer folds, hangs or somersaults.
-What is left is **tuning values**, not behaviour: the same code has produced everything from "stops dead"
-to "4.5 u/s" purely by changing config numbers.
+**The walking logic is *probably* finished - `probably` is the load-bearing word (user, 2026-12-08).**
+It walks, holds its height and its terrain tilt, keeps its feet planted, and no longer folds, hangs or
+somersaults, and every recent failure has been a tuning value rather than a missing mechanism.
+That is a judgement from the play checks so far, not a proof: the pin still loses at speed and the arming
+still ignores the ground's tilt (see the open items), so do not treat the behaviour as settled.
 
 The last play check (2026-12-08 12:11 config) reported the ship walking well, no standing down, and a small
 upward hop at each plant; `foot_capture` was cut 3.5 -> 1.5 for that and has not been played yet.
