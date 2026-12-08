@@ -1640,6 +1640,12 @@ What the next check must answer:
 2. Anything violent at 10x: a hull thrown at a cycle boundary, or the holds overshooting (they use the
    same motors).
 
+Also confirmed by the user on this build: **switching directions while walking works** - A to D and back
+mid-stride, `landed_plant` taking each swing where it really lands, and no knee ever against its limit
+(no inversion). The two things that carry it are the knee's own revolute range (15 degrees off straight)
+and the fact that a leg only ever pushes through a foot that is on the ground.
+
+
 
 
 
