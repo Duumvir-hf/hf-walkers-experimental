@@ -153,21 +153,46 @@ A part with `Body+0x178 == 0` is mounted and has no body; only parts whose maste
 
 ## Where the work stands
 
-Last known play check (2026-12-08): *"IT WORKS, well almost"* — the ship walks, holds its height and its
-terrain tilt, and the remaining complaint is that the **leading legs land too shy** (they were planted from the
-hip at the swing start, so they land under it) and the ship is slower than `stride / period`.
-The last build adds the swing's share of the cycle to the plant and raises `leading_step` to 0.8; that has not
-been played yet.
+**The walking logic is probably finished (user, 2026-12-08).** The gait walks, holds its height and its
+terrain tilt, keeps its feet planted, and no longer folds, hangs or somersaults.
+What is left is **tuning values**, not behaviour: the same code has produced everything from "stops dead"
+to "4.5 u/s" purely by changing config numbers.
 
-Open items, in the order the history suggests:
+The last play check (2026-12-08 12:11 config) reported the ship walking well, no standing down, and a small
+upward hop at each plant; `foot_capture` was cut 3.5 -> 1.5 for that and has not been played yet.
 
-1. Confirm the leading legs now land ahead of their hip (`foot` vs `hip` columns) and `moved` climbs toward
-   one stride per cycle. `stance_pull` is the speed knob if it plateaus.
-2. The residual pitch ramp while walking (`pitch` reaches ~12° in 3.5 s at `pitch_gain 0.30`); the 34° tip
-   guard ends the run. Raise `pitch_gain`, or explain the ramp properly.
-3. Replace the teleport pin with a real b2 distance joint to the ground (the pin's energy injection is the
-   standing suspicion behind every "the hull is thrown" report).
-4. The far pair (`m_z` render offset), claw/clawed support, and the gear gate / damage fallback / release for a
-   finished feature.
+The tuned values that produced the current behaviour (installed play config, not the shipped template):
+
+| key | value | why |
+|---|---|---|
+| `stride` / `period` / `stance_pull` | 19 / 4.0 s / 10.5 | a big, slow sweep; plants at the physical reach (16.2 of 16.3) |
+| `strut_hz` | 3.0 | 1.0 lets the stroke leak into the spring, 6.0 hoists the hull out of its legs |
+| `height_gain` / `height_rate_gain` | 0.6 / 3.0 | the D term is what stops the per-step bounce |
+| `foot_capture` | 1.5 | caps the plant snap, which lifts the hull through the fixed leg length |
+| `torque_scale` / `servo_speed` | 4.0 / 2.0 | *proven* not to be the limit: 12 / 4 changed nothing and threw the hull |
+| `spawn_clearance` | 6.5 | arms near 0.74 of the legs; the floating clamp catches the rest |
+| `stance_pull` above ~12 | — | the wish goes past the leg's length (`reach` 1.0-1.6) and the stroke is wasted |
+
+Open items, in the order the evidence puts them:
+
+1. **The pin loses at speed.** Measured 2026-12-08: during a stance the foot advances 0.81 of what the hip
+   does, so most of the stroke drags the foot instead of the hull. Every knob plateaus at ~3.2 u/s because
+   that is where the pin stops holding. `drifted_plant` silently re-anchors the plant onto the slipping foot
+   (and resets the stroke), so the failure is repaired by moving the goalposts; the design notes say that
+   repair is only for a foot that slid *behind* its anchor, but the code never checks the direction.
+   Do not add that direction check before the pin can hold - it converts the slip into a dead stop.
+2. **The arming is level while the ground is not**, so one pair always arms near its extremes (0.90 against
+   0.68) and A and D behave differently. Placing and tilting the arming pose from the legs' geometry is the
+   fix; `ARM_EXTENSION` (0.74) is the temporary clamp, and it teleports the hull by up to 6.7 units when a
+   re-arm catches the hull high.
+3. **The capture snap is an impulse**: the foot is teleported onto the surface and the hull follows through
+   the fixed leg length. Ramping it (a fraction of a unit per frame) is the code-side version of what
+   `foot_capture 1.5` does with a blunt limit.
+4. Replace the teleport pin with a real b2 distance joint to the ground. This is the intended end state and
+   it subsumes items 1 and 3.
+5. The far pair (`m_z` render offset), claw/clawed support, and the gear gate / damage fallback / release for
+   a finished feature.
+
+Set `verbose_logging: true` and `gait.draw_targets: true` while iterating; both are off in the shipped config.
 
 Set `verbose_logging: true` and `gait.draw_targets: true` while iterating; both are off in the shipped config.
