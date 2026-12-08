@@ -1365,6 +1365,59 @@ What the next check must answer:
    and, if the legs are the limit rather than the hold, `leading_step` (1.15 puts the plant at ~0.94 of
    the reach, which leaves the legs little authority).
 
+### The leading plants were struts in the air, and the hold had no D (2026-12-08, 02:25 log)
+
+`Highfleetcracked_2026-12-08_02-25-47.log` (build `C86A22F9…`, `walkersmall2`, D held from 4.5 s).
+
+Idle is genuinely frozen now: `pitch -1.4`, `rise -1.3`, `moved -0.5` for four seconds, and the knee
+peaks at `-63` (inside the 70 limit), so the joint-limit lock and the knee range both do their job.
+Walking still tips the hull over, but the log names **two separate faults** and neither is "the gain is
+too low":
+
+1. **A leading plant was clamped into the air.** `clamp_reach` pulls an over-long plant *radially*
+   toward the hip, so the leading plan 16 units ahead (at 10.3-10.6 s) ended up **1.4-1.8 units above
+   the bricks**. `landed_plant` accepted it (inside `stance_grip_gap` 2.0), the pin held the foot
+   there, and the leg at 0.93-0.95 of its length became a straight strut that the front of the hull
+   *hung from*: `moved` stuck at 14 while `rise` climbed 0 -> +8.6 and the pitch went -11 -> -33.7,
+   with the front hips ending 24 units above the ground (longer than the leg), which is why leg 2 then
+   read `passive (plant out of reach)` with `reach 1.08..1.45`.
+2. **The pitch hold is a pure P**, so it can only answer an angle that has already grown, and the one
+   recovery in the log (`-16.6` at 8.5 s -> `-8.7` at 9.4 s, then down again) shows a lightly damped
+   loop rather than a stable one.
+
+Changes in this build (`130 tests`):
+
+* **`plant_at` keeps a plant on the ground.** An over-long step is shortened *along the terrain* (to
+  the horizontal span the reach still allows at the hip's height) instead of being lifted off it; only
+  a hip already higher than the leg is long falls back to the reach line. Used for the first plant and
+  for every swing plan.
+* **`kept_plant` re-plans a stance whose live hip has stretched the leg onto its limit** onto the
+  terrain under the plant, logged once per leg (`re-planted N nearer`), so the hull cannot hang from a
+  straight strut any more.
+* **`pitch_rate_gain`** (new key, `1.0` in play): the hull's own angular velocity (`b2Body+0x48` of the
+  frame part, so it is measured, not differenced) is added to the pitch hold's couple. It is the D
+  term that lets the P be raised.
+* **`pitch_bias`** (new key, radians, `0.0` in play): the lean into the walk that the hold aims at
+  instead of the arming angle. It ships off and is the lever if a steady nose-up offset is left once
+  the loop is stable.
+* `pitch_gain` 0.45 -> **1.0** in the play config.
+* The per-leg vent line gained **`hold <units>`**: the hold's own wish offset this frame, `+` meaning
+  the wish sits above the plant, i.e. that end of the hull is being pulled down. The `trot armed` line
+  prints both gains and the bias.
+
+What the next check must answer:
+
+1. Walking: does the pitch stay within a few degrees instead of ramping? The `hold` column says how
+   hard the loop works: a steady `+4..+6` on the leading leg is it winning, a `hold` that grows with
+   `pitch` is not.
+2. Does the hull stay low as well as level (`rise` near 0)? A `rise` that climbs again means the front
+   is still being held up.
+3. Where does `re-planted N nearer` fire, and with what N? A large N every step means the step itself
+   is too long for the look: `leading_step` 1.15 puts the plant at the reach margin on level ground,
+   and `0.9` is the lever (at the cost of the nearly straight leading leg the design asks for).
+4. Does the leading pair keep contact for the whole stance (`clr` near 0) instead of ending
+   `passive (plant out of reach)`?
+
 
 ## Damage and failure
 

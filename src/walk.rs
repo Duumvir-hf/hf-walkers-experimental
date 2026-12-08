@@ -99,6 +99,8 @@ struct Leg {
     slide: f32,
     /// A missed plant was already reported for this run.
     short_logged: bool,
+    /// A plant that the hull stretched out of reach was re-planned (reported once per run).
+    replant_logged: bool,
 }
 
 /// The walker's current trot.
@@ -295,6 +297,9 @@ pub(crate) fn tick(config: &'static config::Config, dt: f32) {
     // The hull's own angle since arming: the thigh cone is measured in the hull's frame.
     let hull_delta =
         hull_angle(walk.creature).map_or(0.0, |angle| gait::wrap_angle(angle - walk.angle_start));
+    // Its rate, for the hold's damping term. The frame part's own angular velocity already has the
+    // same sign as that angle, and it is measured, not differenced, so a 60 Hz frame cannot alias it.
+    let hull_rate = hull_angle_rate(walk.creature).unwrap_or(0.0);
 
     // The hull's height and x since arming, for the stance legs' height/pitch hold. Both are measured
     // from the arming pose, so the terrain's own tilt is what the hull keeps; the height is the gap
@@ -326,6 +331,7 @@ pub(crate) fn tick(config: &'static config::Config, dt: f32) {
                 walk.direction,
                 walk.forward,
                 hull_delta,
+                hull_rate,
                 balance,
                 advance,
                 idle,
@@ -418,6 +424,17 @@ fn hull_angle(creature: usize) -> Option<f32> {
     }
 
     gait::body_angle(frame)
+}
+
+/// The hull's own angular velocity, through the creature's frame part.
+fn hull_angle_rate(creature: usize) -> Option<f32> {
+    // SAFETY: the caller proved the creature readable; `root_part` returns its frame.
+    let frame = unsafe { crate::battle::root_part(creature) };
+    if frame == 0 {
+        return None;
+    }
+
+    gait::body_angular_velocity(frame)
 }
 
 /// A solved pose after the movement cone, with the requests it came from (for the log).
@@ -513,6 +530,43 @@ fn clamp_reach(origin: Vec2, want: Vec2, max: f32) -> Vec2 {
     }
 }
 
+/// The point on the terrain nearest to `x` that the leg can still reach from `hip`.
+///
+/// A plant has to sit **on the ground**. Clamping it straight toward the hip (which is what
+/// [`clamp_reach`] does) lifts it into the air when the leg is short, and a foot pinned a couple of
+/// units above the terrain carries nothing: 2026-12-08, the leading pair were clamped onto plants
+/// 1.4-1.8 above the bricks, became straight weightless struts that held the front of the hull *up*,
+/// and the hull reared from 9 to 34 degrees until the tip guard ended the run. So an over-long step
+/// is shortened along the ground instead.
+///
+/// Only a hip that already stands further above the ground than the leg is long falls back to the
+/// reach line: there is no ground for that leg to touch at all.
+fn plant_at(hip: Vec2, x: f32, ground: f32, fallback_y: f32, reach: f32) -> Vec2 {
+    if !ground.is_finite() || ground < hip.y {
+        let want = Vec2 {
+            x,
+            y: if ground.is_finite() {
+                ground
+            } else {
+                fallback_y
+            },
+        };
+        return clamp_reach(hip, want, REACH_MARGIN * reach);
+    }
+
+    let max = REACH_MARGIN * reach;
+    let drop = ground - hip.y;
+    if drop >= max {
+        return clamp_reach(hip, Vec2 { x, y: ground }, max);
+    }
+
+    let span = (max * max - drop * drop).sqrt();
+    Vec2 {
+        x: hip.x + (x - hip.x).clamp(-span, span),
+        y: ground,
+    }
+}
+
 /// The first plant of a leg: the terrain under `x`, kept inside the leg's reach.
 ///
 /// `fallback` is where the foot hangs when the terrain cannot be read. Starting on a hanging foot
@@ -524,12 +578,26 @@ fn first_plant(hip: Vec2, x: f32, ground: f32, fallback: Vec2, reach: f32) -> Ve
     // hull, so that value is a stale or foreign body (a scene transition put it 200 units up in the
     // 2026-12-08 first battle). Plant under the foot instead, so one bad sample cannot make the leg
     // passive and leave the hull on two legs.
-    let want = if ground.is_finite() && ground >= hip.y {
-        Vec2 { x, y: ground }
+    if ground.is_finite() && ground >= hip.y {
+        plant_at(hip, x, ground, fallback.y, reach)
     } else {
-        fallback
-    };
-    clamp_reach(hip, want, REACH_MARGIN * reach)
+        clamp_reach(hip, fallback, REACH_MARGIN * reach)
+    }
+}
+
+/// The plant a stance keeps this frame, or `None` when it is still inside the leg's reach.
+///
+/// A stance whose live hip has stretched the leg onto its reach limit has no articulation left: it is
+/// a rigid strut between the hull and a foot that cannot carry anything, so the hull hangs from it
+/// (2026-12-08: `passive (plant out of reach)` on both leading legs, then the rear pair lifted the
+/// hull until it tipped). Re-planning the plant onto the terrain under it keeps the leg's job.
+fn kept_plant(hip: Vec2, plant: Vec2, ground: f32, reach: f32) -> Option<Vec2> {
+    if reach <= 0.0 || gait::distance(hip, plant) <= REACH_MARGIN * reach {
+        return None;
+    }
+
+    let moved = plant_at(hip, plant.x, ground, plant.y, reach);
+    (gait::distance(hip, moved) < gait::distance(hip, plant)).then_some(moved)
 }
 
 /// The phase offset of one leg: `group` is its hip position and `leg` its near/far copy.
@@ -569,8 +637,26 @@ struct Balance {
 /// opposite directions and the correction is a pure couple. A positive `pitch` tips the hull's `+x`
 /// end down, so the `+x` leg (the low one) gets a wish below its plant, which lengthens it and pushes
 /// that end back up.
-fn stance_correction(settings: &config::Gait, balance: Balance, pitch: f32, hip_x: f32) -> f32 {
-    settings.height_gain * balance.rise - settings.pitch_gain * pitch * (hip_x - balance.hull_x)
+///
+/// Two more terms work on the same couple, so a high enough gain stays stable:
+///
+/// * `pitch_rate_gain` opposes the hull's rate of turn, i.e. it starts correcting before the angle has
+///   grown (`pitch_rate` is the hull's own angular velocity, positive in the same direction as
+///   `pitch`);
+/// * `pitch_bias` is the lean into the walk: the couple ramps the angle whatever the gain is, so a
+///   walking hull holds `pitch_bias` *nose down* in the direction it walks (the sign that makes the
+///   leading end lead) and only the residual has to be corrected.
+fn stance_correction(
+    settings: &config::Gait,
+    balance: Balance,
+    pitch: f32,
+    pitch_rate: f32,
+    direction: f32,
+    hip_x: f32,
+) -> f32 {
+    let hold = settings.pitch_gain * (pitch - settings.pitch_bias * direction)
+        + settings.pitch_rate_gain * pitch_rate;
+    settings.height_gain * balance.rise - hold * (hip_x - balance.hull_x)
 }
 
 /// Where a stance that has just begun must hold its foot.
@@ -656,6 +742,9 @@ struct Report {
     calf_clamped: f32,
     /// `distance(hip, target)` as a fraction of the leg's `l1 + l2`.
     reach: f32,
+    /// The height/pitch hold's own offset this frame, in game units (`+` = the wish above the plant,
+    /// which pulls that end of the hull down).
+    hold: f32,
     /// The foot was snapped onto the terrain this frame (the contact clamp).
     clamped: bool,
     /// The terrain height under the foot's x.
@@ -680,6 +769,8 @@ fn drive(
     direction: f32,
     forward: f32,
     hull_delta: f32,
+    // The hull's own angular velocity, in radians per second (the pitch hold's D term).
+    hull_rate: f32,
     balance: Balance,
     // How much of the cycle this frame advanced, in seconds (`0` while the trot stands still).
     advance: f32,
@@ -744,19 +835,32 @@ fn drive(
         let lead = (step + 1.0 - duty).max(0.0);
         let x = hip.x + direction * settings.stride * lead * scale;
         let ground = gait::ground_under(x);
-        let want = Vec2 {
-            x,
-            y: if ground.is_finite() {
-                ground
-            } else {
-                leg.plant.y
-            },
-        };
         // Never ask for a plant the leg can only reach fully stretched: that is the pose where the
-        // servo has no leverage and the hull gets thrown instead of walking.
-        leg.to = clamp_reach(hip, want, REACH_MARGIN * reach);
+        // servo has no leverage and the hull gets thrown instead of walking. The clamp runs *along
+        // the ground*, so a step that is too long is shortened instead of lifted into the air.
+        leg.to = plant_at(hip, x, ground, leg.plant.y, reach);
     }
     leg.stance = stance;
+
+    // A plant the live hip has stretched the leg onto its limit is re-planned onto the terrain under
+    // it: a stance pinned there is a strut that carries no weight (see `kept_plant`).
+    if stance && !idle {
+        let reach_now = leg.ik.l1 + leg.ik.l2;
+        let hip_now = gait::hip_point(leg.assembly).unwrap_or(leg.plant);
+        let ground = gait::ground_under(leg.plant.x);
+        if let Some(kept) = kept_plant(hip_now, leg.plant, ground, reach_now) {
+            if !leg.replant_logged {
+                leg.replant_logged = true;
+                log::info!(
+                    "hf_walkers: trot {} re-planted {:.1} nearer (the hull stretched its plant out of \
+                     reach); the stance keeps the leg",
+                    leg.corner.map_or("?", |corner| corner.label()),
+                    gait::distance(hip_now, leg.plant) - gait::distance(hip_now, kept)
+                );
+            }
+            leg.plant = kept;
+        }
+    }
 
     // A stance can only carry the hull when its foothold really sits on the terrain **and** the leg
     // can still reach it. With the feet in the air (a rig on stilts), or a plant further than the
@@ -780,6 +884,7 @@ fn drive(
     };
     let passive = passive_reason.is_some();
 
+    let mut report_hold = 0.0_f32;
     let target = if stance {
         // The stance holds the far plant and **slides its target backwards** at the gait's own speed.
         // With the foot pinned, the leg cannot follow, so the hull is what moves: a leading foot
@@ -824,10 +929,13 @@ fn drive(
             let correction = if engaged && advance > 0.0 {
                 // Only while the gait runs: standing still, the joints are braked and nothing is
                 // commanded, so the hull keeps exactly the pose it stopped in.
-                stance_correction(settings, balance, hull_delta, hip_now.x)
+                stance_correction(
+                    settings, balance, hull_delta, hull_rate, direction, hip_now.x,
+                )
             } else {
                 0.0
             };
+            report_hold = correction;
             Vec2 {
                 x: leg.plant.x - direction * leg.slide,
                 y: leg.plant.y - lift - correction,
@@ -859,6 +967,7 @@ fn drive(
         passive,
         passive_reason,
         target,
+        hold: report_hold,
         phase,
         corner: leg.corner,
         hull_delta,
@@ -1104,6 +1213,7 @@ fn arm(creature: usize, settings: &config::Gait) -> Option<Walk> {
             locked: false,
             slide: 0.0,
             short_logged: false,
+            replant_logged: false,
         })
         .collect();
 
@@ -1406,7 +1516,7 @@ fn log_frame(walk: &Walk, report: &[Report], held: Option<f32>) {
         line.push_str(&format!(
             " | {index} {what} {corner} hip ({:.1}, {:.1}) a1 {:.1} a2 {:.1} j1 {:.1} j2 {:.1} \
              aim {:.1}/{:.1} foot ({:.1}, {:.1}) v ({:.1}, {:.1}) -> ({:.1}, {:.1}) err {:.2} \
-             clr {:.1}; thigh {:+.0}->{:+.0} calf {:+.0}->{:+.0} hull {:+.0} reach {:.2}{}",
+             clr {:.1}; thigh {:+.0}->{:+.0} calf {:+.0}->{:+.0} hull {:+.0} reach {:.2} hold {:+.1}{}",
             leg.hip.x,
             leg.hip.y,
             leg.a1.to_degrees(),
@@ -1429,6 +1539,7 @@ fn log_frame(walk: &Walk, report: &[Report], held: Option<f32>) {
             leg.calf_clamped.to_degrees(),
             leg.hull_delta.to_degrees(),
             leg.reach,
+            leg.hold,
             if leg.clamped { " CLAMP" } else { "" },
         ));
     }
@@ -1452,7 +1563,8 @@ fn log_setup(walk: &Walk, settings: &config::Gait) {
     log::info!(
         "hf_walkers: trot armed on {:#x}: {active}, stride {:.1}, period {:.1} s, duty {:.2}, \
          lift {:.1}, stance grip {} (gap {:.1}), pin {}, steps lead/trail {:+.2}/{:+.2} of stride, \
-         stance pull {:.1} + lift {:.2} of reach, keys {}/{} (vk {}/{})",
+         stance pull {:.1} + lift {:.2} of reach, holds height {:.2} pitch {:.2} (rate {:.2}, bias \
+         {:+.0} deg), keys {}/{} (vk {}/{})",
         walk.creature,
         settings.stride,
         settings.period,
@@ -1465,6 +1577,10 @@ fn log_setup(walk: &Walk, settings: &config::Gait) {
         settings.trailing_step,
         settings.stance_pull,
         settings.stance_lift,
+        settings.height_gain,
+        settings.pitch_gain,
+        settings.pitch_rate_gain,
+        settings.pitch_bias.to_degrees(),
         settings.left_key,
         settings.right_key,
         vk(settings.left_key.trim()),
@@ -1505,6 +1621,8 @@ mod tests {
         let settings = config::Gait {
             height_gain: 1.0,
             pitch_gain: 1.0,
+            pitch_rate_gain: 0.0,
+            pitch_bias: 0.0,
             ..Default::default()
         };
 
@@ -1515,17 +1633,79 @@ mod tests {
             hull_x: 0.0,
             ..Default::default()
         };
-        assert!((stance_correction(&settings, risen, 0.0, 10.0) - 4.0).abs() < 1e-5);
-        assert!((stance_correction(&settings, risen, 0.0, -10.0) - 4.0).abs() < 1e-5);
+        assert!((stance_correction(&settings, risen, 0.0, 0.0, 1.0, 10.0) - 4.0).abs() < 1e-5);
+        assert!((stance_correction(&settings, risen, 0.0, 0.0, 1.0, -10.0) - 4.0).abs() < 1e-5);
 
         // A positive pitch tips the +x end down, so that leg's wish goes below the plant and pushes it
         // back up, while the -x leg is pulled down.
         let level = Balance::default();
-        assert!(stance_correction(&settings, level, 0.5, 10.0) < 0.0);
-        assert!(stance_correction(&settings, level, 0.5, -10.0) > 0.0);
+        assert!(stance_correction(&settings, level, 0.5, 0.0, 1.0, 10.0) < 0.0);
+        assert!(stance_correction(&settings, level, 0.5, 0.0, 1.0, -10.0) > 0.0);
 
         // At the arming attitude there is nothing to correct, and the terrain's tilt is the zero.
-        assert_eq!(stance_correction(&settings, level, 0.0, 10.0), 0.0);
+        assert_eq!(
+            stance_correction(&settings, level, 0.0, 0.0, 1.0, 10.0),
+            0.0
+        );
+    }
+
+    #[test]
+    fn the_rate_term_answers_a_pitch_that_has_not_grown_yet() {
+        let settings = config::Gait {
+            height_gain: 0.0,
+            pitch_gain: 1.0,
+            pitch_rate_gain: 2.0,
+            pitch_bias: 0.0,
+            ..Default::default()
+        };
+        let level = Balance::default();
+
+        // The hull is still level but already turning nose-up (`pitch` is negative on that side, and
+        // so is its rate): the leading (+x) leg must pull that end down now, before the angle grows.
+        let rearing = stance_correction(&settings, level, 0.0, -0.5, 1.0, 10.0);
+        assert!(rearing > 0.0, "{rearing}");
+        assert!(stance_correction(&settings, level, 0.0, -0.5, 1.0, -10.0) < 0.0);
+
+        // Turning the other way asks for the other side.
+        assert!(stance_correction(&settings, level, 0.0, 0.5, 1.0, 10.0) < 0.0);
+
+        // The term is a pure D: with no rate it changes nothing.
+        assert_eq!(
+            stance_correction(&settings, level, 0.2, 0.0, 1.0, 10.0),
+            stance_correction(
+                &config::Gait {
+                    pitch_rate_gain: 0.0,
+                    ..settings
+                },
+                level,
+                0.2,
+                0.0,
+                1.0,
+                10.0
+            )
+        );
+    }
+
+    #[test]
+    fn the_bias_leans_the_hull_into_its_walk() {
+        let settings = config::Gait {
+            height_gain: 0.0,
+            pitch_gain: 1.0,
+            pitch_rate_gain: 0.0,
+            pitch_bias: 0.1,
+            ..Default::default()
+        };
+        let level = Balance::default();
+
+        // Walking toward +x the hull is asked to hold its +x end *down*, so the leading leg's wish
+        // sits above its plant: that is the couple that cancels the drive's nose-up ramp.
+        let forward = stance_correction(&settings, level, 0.0, 0.0, 1.0, 10.0);
+        assert!(forward > 0.0, "{forward}");
+        assert!(stance_correction(&settings, level, 0.0, 0.0, 1.0, -10.0) < 0.0);
+
+        // Walking the other way mirrors it, and a hull that already holds the bias has nothing to do.
+        assert!(stance_correction(&settings, level, 0.0, 0.0, -1.0, 10.0) < 0.0);
+        assert!(stance_correction(&settings, level, 0.1, 0.0, 1.0, 10.0).abs() < 1e-5);
     }
 
     #[test]
@@ -1757,6 +1937,56 @@ fn the_first_plant_goes_to_the_terrain_when_the_leg_can_reach_it() {
     // No terrain sample: the hanging foot is kept.
     let plant = first_plant(hip, 8.0, f32::NAN, hanging, 24.0);
     assert_eq!(plant, hanging);
+}
+
+#[test]
+fn a_step_that_is_too_long_is_shortened_along_the_ground() {
+    // The hip stands 16 above the ground and the leg reaches 0.95 x 24 = 22.8, so the foot may be
+    // sqrt(22.8^2 - 16^2) = 16.2 units ahead of the hip at most.
+    let hip = Vec2 { x: 0.0, y: 0.0 };
+    let span = ((REACH_MARGIN * 24.0).powi(2) - 16.0_f32.powi(2)).sqrt();
+
+    // A perfectly reachable step keeps its x and stays on the terrain.
+    let plant = plant_at(hip, 10.0, 16.0, 0.0, 24.0);
+    assert_eq!(plant, Vec2 { x: 10.0, y: 16.0 });
+
+    // A step past the reach is shortened, and **not** lifted off the ground: that is what turned the
+    // leading pair into weightless struts (2026-12-08).
+    let plant = plant_at(hip, 30.0, 16.0, 0.0, 24.0);
+    assert!((plant.x - span).abs() < 1e-3, "{}", plant.x);
+    assert_eq!(plant.y, 16.0);
+    assert!((gait::distance(plant, hip) - REACH_MARGIN * 24.0).abs() < 1e-3);
+
+    // The same on the other side, and a step behind the hip is shortened the same way.
+    assert!((plant_at(hip, -30.0, 16.0, 0.0, 24.0).x + span).abs() < 1e-3);
+
+    // A hip already higher than the leg is long cannot touch the ground at all: it hangs on its
+    // reach line instead of being planted in the air.
+    let high = Vec2 { x: 0.0, y: 0.0 };
+    let plant = plant_at(high, 4.0, 30.0, 0.0, 24.0);
+    assert!((gait::distance(plant, high) - REACH_MARGIN * 24.0).abs() < 1e-3);
+    assert!(plant.y < 30.0);
+}
+
+#[test]
+fn a_stance_re_plants_itself_when_the_hull_stretches_the_leg() {
+    let reach = 24.0;
+    let max = REACH_MARGIN * reach;
+    let hip = Vec2 { x: 0.0, y: 0.0 };
+
+    // Comfortably inside the reach: nothing to do.
+    let near = Vec2 { x: 10.0, y: 16.0 };
+    assert_eq!(kept_plant(hip, near, 16.0, reach), None);
+
+    // Stretched onto the limit: the plant moves back toward the hip, along the ground.
+    let stretched = Vec2 { x: 30.0, y: 18.0 };
+    let kept = kept_plant(hip, stretched, 18.0, reach).expect("the plant moves");
+    assert!((gait::distance(hip, kept) - max).abs() < 1e-3, "{kept:?}");
+    assert_eq!(kept.y, 18.0, "the new plant is still on the terrain");
+    assert!(kept.x < stretched.x);
+
+    // Nothing to re-plan from a leg without a length.
+    assert_eq!(kept_plant(hip, stretched, 18.0, 0.0), None);
 }
 
 #[test]

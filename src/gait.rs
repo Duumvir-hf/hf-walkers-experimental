@@ -1270,6 +1270,27 @@ pub(crate) fn body_velocity(part: usize) -> Option<Vec2> {
     velocity.x.is_finite().then_some(velocity)
 }
 
+/// The part's b2 angular velocity, in radians per second, or `None` when it has no body yet.
+///
+/// It is the derivative of the angle [`body_angle`] returns (both read `b2Body::sweep.a` and its
+/// velocity), so a hold that opposes it opposes the way the body is actually turning, with the same
+/// sign as the angle it corrects.
+pub(crate) fn body_angular_velocity(part: usize) -> Option<f32> {
+    if !mem::readable(part + BODY_B2, 8) {
+        return None;
+    }
+
+    // SAFETY: the field was just proved readable.
+    let b2 = unsafe { mem::read::<usize>(part + BODY_B2) };
+    if b2 == 0 || !mem::readable(b2 + B2_ANGULAR_VELOCITY, 4) {
+        return None;
+    }
+
+    // SAFETY: the velocity field was just proved readable, and the body is live.
+    let omega = unsafe { mem::read_f32(b2 + B2_ANGULAR_VELOCITY) };
+    omega.is_finite().then_some(omega)
+}
+
 /// The world position of a point fixed in a part's own frame (the calf's foot tip).
 pub(crate) fn foot_world(part: usize, shift: Vec2) -> Option<Vec2> {
     local_to_world(part, shift)

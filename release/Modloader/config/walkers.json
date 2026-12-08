@@ -55,6 +55,8 @@
     "stance_pin": true,
     "height_gain": 0.6,
     "pitch_gain": 0.45,
+    "pitch_rate_gain": 0.5,
+    "pitch_bias": 0.0,
     "thigh_cone_degrees": 45.0,
     "calf_in_degrees": 90.0,
     "calf_out_degrees": 70.0,

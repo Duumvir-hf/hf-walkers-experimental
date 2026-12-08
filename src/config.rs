@@ -59,6 +59,8 @@
 //!     "stance_pin": true,
 //!     "height_gain": 0.6,
 //!     "pitch_gain": 0.30,
+//!     "pitch_rate_gain": 0.5,
+//!     "pitch_bias": 0.0,
 //!     "thigh_cone_degrees": 45.0,
 //!     "calf_in_degrees": 90.0,
 //!     "calf_out_degrees": 45.0,
@@ -104,7 +106,10 @@
 //!   its plant over one stance (the stroke: the hull moves the other way; it scales with the leg and
 //!   `duty * stride` makes one stance advance the hull one stride per cycle), `stance_lift` is an
 //!   optional vertical squat (`0` is the default: raising the wish lowers the hull), `stance_pin`
-//!   teleports the foot back onto its plant every frame,
+//!   teleports the foot back onto its plant every frame, `height_gain`/`pitch_gain` are the two
+//!   stance holds (the hull's gap above the ground and its angle since arming, both through where a
+//!   stance leg wants its foot), `pitch_rate_gain` adds the hull's rate of pitch to that hold and
+//!   `pitch_bias` is the lean into the walk it holds instead of the arming angle,
 //!   `thigh_cone_degrees` is how far a thigh may swing either side of its arming angle,
 //!   `calf_in_degrees`/`calf_out_degrees` are the knee's two halves (a 90/45 pair is the 2:1 cone),
 //!   and `log_interval` is the delay between log lines.
@@ -444,6 +449,22 @@ pub(crate) struct Gait {
     /// leading end (2026-12-08: 23 degrees in two seconds) and the trailing legs lose the ground. The
     /// term pushes the low end up and pulls the high end down through the legs. `0` turns it off.
     pub(crate) pitch_gain: f32,
+    /// How strongly a stance leg's target opposes the hull's **rate** of pitch, in game units of
+    /// target height per radian per second per unit of the hip's distance from the hull's centre.
+    ///
+    /// The pitch hold is a pure P, so it can only answer an angle that has already grown, and a gain
+    /// high enough to stop the ramp oscillates (2026-12-08: the hull reared to 16 degrees, recovered
+    /// to 9, reared again and tipped over). This is the D term that lets the P be raised. `0` leaves
+    /// the pitch hold as it was.
+    pub(crate) pitch_rate_gain: f32,
+    /// The pitch a walking hull is meant to hold, in radians, leaning into the walk direction.
+    ///
+    /// The drive force sits at the feet, below the hull's centre, so a walking hull rears up at the
+    /// leading end until the hold's own steady-state error balances that couple. Leaning into the
+    /// walk by a few degrees cancels it in the reference instead of through the gain, which is what a
+    /// real walker does. Only applies while the gait runs: a standing hull keeps its arming attitude.
+    /// `0` keeps the arming attitude while walking too.
+    pub(crate) pitch_bias: f32,
     /// How far the thigh may swing either side of its arming angle, in degrees (the movement cone).
     pub(crate) thigh_cone_degrees: f32,
     /// How far the knee may fold inwards from its arming angle, in degrees (the 2 in the 2:1 cone).
@@ -481,6 +502,8 @@ impl Default for Gait {
             stance_pin: true,
             height_gain: 0.6,
             pitch_gain: 0.30,
+            pitch_rate_gain: 0.5,
+            pitch_bias: 0.0,
             thigh_cone_degrees: 45.0,
             calf_in_degrees: 90.0,
             calf_out_degrees: 45.0,
@@ -793,10 +816,17 @@ impl Config {
             for (field, value) in [
                 ("height_gain", self.gait.height_gain),
                 ("pitch_gain", self.gait.pitch_gain),
+                ("pitch_rate_gain", self.gait.pitch_rate_gain),
             ] {
                 if !value.is_finite() || value < 0.0 {
                     errors.push(format!("gait.{field}: {value} is not usable"));
                 }
+            }
+            if !self.gait.pitch_bias.is_finite() {
+                errors.push(format!(
+                    "gait.pitch_bias: {} is not usable",
+                    self.gait.pitch_bias
+                ));
             }
             for (field, value) in [
                 ("thigh_cone_degrees", self.gait.thigh_cone_degrees),
