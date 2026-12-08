@@ -1266,7 +1266,12 @@ fn drive(
     // a **rest pose** instead - the calf along the ground's normal and the thigh square to it - so it
     // hangs like a leg rather than sticking out sideways, which is the "clamped" look the user kept
     // seeing (2026-12-08).
-    let rest = if stance && !in_contact {
+    // Only a leg that **cannot carry the hull** gets the rest pose: `passive` means its plant is off the
+    // terrain or out of reach. Gating on "not in contact" hijacked every leg whose foot was merely a
+    // couple of units above the ground (a lagging servo is normal) and folded it up, which kept it off
+    // the ground for good - no pin, no stroke, no hold, and the walker stopped (04:31 log: `clr` 2.6-3.0,
+    // `reach` 0.8, `REST` on the whole back pair, 7.7 units in 23 s).
+    let rest = if stance && passive {
         live_foot.and_then(|foot| {
             ground_normal_angle(foot.x)
                 .map(|normal| rest_aim(leg.ik, pose.a1 + leg.ik.theta0, normal))
