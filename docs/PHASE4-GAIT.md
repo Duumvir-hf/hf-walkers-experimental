@@ -1962,6 +1962,40 @@ Watch in the next log: stance `err` small; `moved` climbing ~10 units per 3 s; w
 drops at the slower cycle; and whether **A still steps in place** - the back pair is still armed at 0.87
 against the front pair's 0.71, which is the arming tilt, not the cycle.
 
+### The pair armed 4 units in the air, then the hull tumbled (2026-12-08, 07:37 log)
+
+`Highfleetcracked_2026-12-08_07-37-19.log`, the 3-second cycle. User: *"i was holding A, and after 1s of
+trying to move, the leg started spinning wildly."* It was not one leg: the **hull** was tumbling -
+`angle 401 -> 759 -> 1183` degrees in a second, every leg `passive (plant off the ground)`, feet moving at
+25-40 u/s.
+
+The chain, in order:
+
+1. **The arming plants hung in the air.** Back pair: hip **21.8** above the ground on a 24.1-unit leg,
+   plant **4.0 units above the bricks**, `passive (plant off the ground)` from the first frame, feet 11.3
+   up. `first_plant` pulled a plant that was beyond `PLANT_MARGIN * reach` (21.7) onto the reach line, and
+   a point pulled along that line sits *above* the ground it was sampled from. The pair never made
+   contact, so two legs carried the hull from the first frame.
+2. The remaining pair could not hold it, and the hull drifted up until the new backstop fired:
+   **`standing down: the hull climbed out of its legs' reach`** - correct behaviour, 4 s in.
+3. **Then it re-armed five times in two seconds** into a hull that was already going over, because the
+   arming gate only asked for "on the ground" and a tumbling hull is on the ground. Each arming planted
+   more feet against a moving hull; that is where the spin came from.
+
+Two fixes, 142 tests, DLL `309E3B62...8808F8B` (610 816 B):
+
+* **A plant may never hang above its terrain.** When the ground under a foot is further below the hip
+  than `PLANT_MARGIN * reach`, `first_plant` now stands the leg **under the hip on the ground read
+  there** - worse for the stride, and not a foot in the air. The log's back pair would have armed
+  standing straight down at 21.8 (0.90 of its reach, in reach, `on_terrain`) instead of hanging.
+* **`at_rest` gates the arming** (`ARM_SPEED_LIMIT` 1.0 u/s, `ARM_RATE_LIMIT` 0.5 rad/s, held for the
+  0.5 s settle). A hull that is sliding or turning is never armed, so a bad arming can no longer escalate
+  into a tumble by re-arming.
+
+Still open, and the next build if this one is clean: the arming is **level while the ground is not**, so
+on sloped ground one pair always arms near the extremes (0.90 back against 0.68 front here) - that is why
+A and D behave so differently. Tilting the arming pose to the terrain under the feet is the fix.
+
 ## Damage and failure
 Legs are ordinary damageable parts.
 A destroyed thigh/calf breaks its chain; the controller drops that chain and keeps the rest walking,

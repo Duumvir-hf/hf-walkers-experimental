@@ -261,7 +261,7 @@ pub(crate) fn tick(config: &'static config::Config, dt: f32) {
     walk.elapsed += dt;
 
     if !walk.armed {
-        if !on_ground(walk.creature) {
+        if !on_ground(walk.creature) || !at_rest(walk.creature) {
             walk.settle = 0.0;
             return;
         }
@@ -456,6 +456,24 @@ fn stand_down(walk: &Walk) {
     }
 }
 
+/// How fast the hull may still be moving for the trot to arm, in game units per second.
+///
+/// A hull that is already sliding or spinning must not be armed. Arming plants every foot where it
+/// finds it and switches the motors on; on 2026-12-08 07:37 the trot armed **five times in two
+/// seconds** into a hull that was already going over, and each arming threw another pair of feet at
+/// the ground. Standing still is the only state in which "every foot is on its plant" means anything.
+const ARM_SPEED_LIMIT: f32 = 1.0;
+/// How fast the hull may still be turning for the trot to arm, in radians per second.
+const ARM_RATE_LIMIT: f32 = 0.5;
+
+/// The hull is at rest: slow enough, and not turning, for its feet to be planted and trusted.
+fn at_rest(creature: usize) -> bool {
+    let slow = hull_velocity(creature).map_or(true, |v| v.x.hypot(v.y) <= ARM_SPEED_LIMIT);
+    let steady = hull_angle_rate(creature).map_or(true, |rate| rate.abs() <= ARM_RATE_LIMIT);
+
+    slow && steady
+}
+
 /// The hull's own b2 angle, through the creature's frame part.
 fn hull_angle(creature: usize) -> Option<f32> {
     // SAFETY: the caller proved the creature readable; `root_part` returns its frame.
@@ -630,12 +648,34 @@ fn plant_at(hip: Vec2, x: f32, ground: f32, fallback_y: f32, reach: f32) -> Vec2
 /// leaves the stance with nothing to push against, so the terrain under the foot is preferred; when
 /// the leg is too short to reach it, the plant is pulled onto the closest reachable point and the
 /// ground-gated stance skips the pull (see `drive`).
-fn first_plant(hip: Vec2, x: f32, ground: f32, fallback: Vec2, reach: f32) -> Vec2 {
+///
+/// `hip_ground` is the terrain read **under the hip**, used only for the case where the ground under
+/// the foot is so far below the hip that nothing on it is standable inside [`PLANT_MARGIN`]. A plant
+/// drawn onto the reach line there hangs *above* the terrain it was sampled from, and a pair that arms
+/// that way never makes contact: 2026-12-08 07:37, a 21.8-unit hip over a 24.1-unit leg put both back
+/// plants 4.0 units above the bricks, the pair stayed `passive (plant off the ground)` for the whole
+/// arming, the hull climbed out of its legs and tumbled. Standing under the hip is worse for the stride
+/// and better than a foot in the air.
+fn first_plant(
+    hip: Vec2,
+    x: f32,
+    ground: f32,
+    hip_ground: f32,
+    fallback: Vec2,
+    reach: f32,
+) -> Vec2 {
     // A "ground" above the hip cannot be the floor a deployed leg hangs from: the leg is below the
     // hull, so that value is a stale or foreign body (a scene transition put it 200 units up in the
     // 2026-12-08 first battle). Plant under the foot instead, so one bad sample cannot make the leg
     // passive and leave the hull on two legs.
     if ground.is_finite() && ground >= hip.y {
+        if ground - hip.y >= PLANT_MARGIN * reach && hip_ground.is_finite() && hip_ground >= hip.y {
+            return Vec2 {
+                x: hip.x,
+                y: hip_ground,
+            };
+        }
+
         plant_at(hip, x, ground, fallback.y, reach)
     } else {
         clamp_reach(hip, fallback, PLANT_MARGIN * reach)
@@ -1640,6 +1680,7 @@ fn take_models(walk: &mut Walk) -> bool {
             hip,
             ik.start.x,
             gait::ground_under(ik.start.x),
+            gait::ground_under(hip.x),
             ik.start,
             ik.l1 + ik.l2,
         );
@@ -2414,16 +2455,17 @@ fn the_first_plant_goes_to_the_terrain_when_the_leg_can_reach_it() {
     let hanging = Vec2 { x: 8.0, y: 6.9 };
 
     // Ground under the foot within reach: the plant lands on it, at the foot's own x.
-    let plant = first_plant(hip, 8.0, 20.0, hanging, 24.0);
+    let plant = first_plant(hip, 8.0, 20.0, 20.0, hanging, 24.0);
     assert_eq!(plant, Vec2 { x: 8.0, y: 20.0 });
 
-    // Ground out of reach: the plant is pulled onto the reachable margin, not the terrain.
-    let plant = first_plant(hip, 8.0, 40.0, hanging, 24.0);
-    assert!((gait::distance(plant, hip) - PLANT_MARGIN * 24.0).abs() < 1e-3);
-    assert!(plant.y < 40.0);
+    // Ground further below than the plant margin allows: stand under the hip on the ground read
+    // there. Pulling the plant onto the reach line instead leaves it hanging **above** the bricks,
+    // which is how a whole pair armed 4 units up in the air on 2026-12-08 and the hull went over.
+    let plant = first_plant(hip, 8.0, 40.0, 20.0, hanging, 24.0);
+    assert_eq!(plant, Vec2 { x: 0.0, y: 20.0 });
 
     // No terrain sample: the hanging foot is kept.
-    let plant = first_plant(hip, 8.0, f32::NAN, hanging, 24.0);
+    let plant = first_plant(hip, 8.0, f32::NAN, 20.0, hanging, 24.0);
     assert_eq!(plant, hanging);
 }
 
