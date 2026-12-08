@@ -14,7 +14,7 @@
 //! Everything geometric is shared with the lift probe (`crate::gait`): the two-link model, the pin
 //! transforms and the IK solver.
 
-use std::f32::consts::PI;
+use std::f32::consts::{FRAC_PI_2, PI};
 use std::sync::Mutex;
 
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
@@ -628,6 +628,50 @@ const PLANT_TRIES: usize = 8;
 /// The nearest fraction of a step that is still worth planting: under the hip there is no reach.
 const PLANT_NEAREST: f32 = 0.25;
 
+/// How far either side of a foot the terrain is sampled for its normal, in game units.
+const REST_PROBE: f32 = 2.0;
+/// How fast a leg may swing into its rest pose, in rad/s.
+///
+/// A leg whose foot is in the air has no target worth reaching, so it is given a *pose* instead: the
+/// calf along the ground's normal and the thigh square to it. It is a cosmetic recovery from a leg that
+/// has lost its plant, so it is slow and weak - the hull only feels a fraction of the reaction.
+const REST_SPEED: f32 = 0.6;
+/// How much of the leg's torque the rest pose may use.
+const REST_TORQUE_SHARE: f32 = 0.25;
+
+/// The direction the calf hangs at on the ground under `x`: down along the terrain's own normal.
+///
+/// Two probes either side of the foot give the local slope; the answer is the angle of `(slope, 1)`,
+/// which is straight down (`pi/2`) on flat ground and tipped with a slope, so a shin stands square to
+/// the bricks instead of square to the world.
+fn ground_normal_angle(x: f32) -> Option<f32> {
+    let left = gait::ground_under(x - REST_PROBE);
+    let right = gait::ground_under(x + REST_PROBE);
+    if !left.is_finite() || !right.is_finite() {
+        return None;
+    }
+
+    let slope = (right - left) / (2.0 * REST_PROBE);
+    Some(1.0_f32.atan2(slope))
+}
+
+/// The joint angles that put a leg into its rest pose at `at_x`: calf along the ground's normal, thigh
+/// square to it, on the side the thigh is already on.
+///
+/// The joint angles are link angles plus [`gait::Ik::theta0`]/[`gait::Ik::phi0`] (measured at arming),
+/// so the pose is expressed through those offsets. The square thigh is what keeps the leg *compact*: a
+/// calf that is vertical under a thigh that is 45 degrees down leaves the leg stretched, which is how a
+/// clamped leg ends up unable to reach anything at all.
+fn rest_aim(ik: Ik, thigh_world: f32, normal: f32) -> (f32, f32) {
+    let side = if gait::wrap_angle(thigh_world - normal) >= 0.0 {
+        FRAC_PI_2
+    } else {
+        -FRAC_PI_2
+    };
+
+    (normal + side - ik.theta0, normal - ik.phi0)
+}
+
 /// The plant for a step toward `x`: the farthest point of the step the leg can stand on.
 ///
 /// Two things make a stretch of ground unplantable, and both were left in the 02:43 log:
@@ -883,6 +927,8 @@ struct Report {
     calf_clamped: f32,
     /// `distance(hip, target)` as a fraction of the leg's `l1 + l2`.
     reach: f32,
+    /// This leg is holding its rest pose (its foot is in the air): calf along the ground's normal.
+    rest: bool,
     /// The height/pitch hold's own offset this frame, in game units (`+` = the wish above the plant,
     /// which pulls that end of the hull down).
     hold: f32,
@@ -1194,7 +1240,7 @@ fn drive(
     } else {
         f32::NAN
     };
-    let Some((a1, a2)) = gait::solve_ik(
+    let Some(aim) = gait::solve_ik(
         pose.hip,
         target,
         leg.ik.l1,
@@ -1205,6 +1251,23 @@ fn drive(
     ) else {
         return report;
     };
+
+    // A stance leg whose foot is in the air has no target worth reaching: its plant is out of reach or
+    // the hull is too high for it, and driving it toward that plant only pushes the hull about. Give it
+    // a **rest pose** instead - the calf along the ground's normal and the thigh square to it - so it
+    // hangs like a leg rather than sticking out sideways, which is the "clamped" look the user kept
+    // seeing (2026-12-08).
+    let rest = if stance && !in_contact {
+        live_foot.and_then(|foot| {
+            ground_normal_angle(foot.x)
+                .map(|normal| rest_aim(leg.ik, pose.a1 + leg.ik.theta0, normal))
+        })
+    } else {
+        None
+    };
+    let (a1, a2) = rest.map_or(aim, |pose| pose);
+    let resting = rest.is_some();
+    report.rest = resting;
 
     // The design's own limits are only the deploy/retract ends; keep every leg inside a sane cone
     // instead of letting the free joint fold backwards. The cone is relative to the pose measured
@@ -1250,9 +1313,15 @@ fn drive(
     // has not reached it lengthens the leg, and the reaction lifts the hull instead of dropping the
     // foot (2026-12-08: the front half of a walker went 14 units up during the arming settle, its legs
     // stretched forward with `clr` 4 -> 14, while the back pair held). Gravity brings the foot down;
-    // the servo takes over the moment it touches.
-    let pushing = stance && !in_contact && target.y > live_foot.map_or(f32::NAN, |foot| foot.y);
-    if passive || pushing {
+    // the servo takes over the moment it touches. The rest pose is not a reach, so it is allowed.
+    let pushing =
+        stance && !in_contact && !resting && target.y > live_foot.map_or(f32::NAN, |foot| foot.y);
+    if resting {
+        // Slow and weak: the pose is a cosmetic recovery, and the hull only feels a quarter of it.
+        let gentle = torque * REST_TORQUE_SHARE;
+        gait::drive_joint(leg.assembly.hip, hip_rate, gentle, REST_SPEED);
+        gait::drive_joint(leg.assembly.knee, knee_rate, gentle, REST_SPEED);
+    } else if passive || pushing {
         // A stance with no terrain under its plant has nothing to push against; driving it toward
         // the plant only torques the hull around (the 16:44 log lifted it 12 units). Let it hang.
         gait::set_motor(leg.assembly.hip, 0.0, 0.0);
@@ -1739,7 +1808,13 @@ fn log_frame(walk: &Walk, report: &[Report], held: Option<f32>) {
             leg.hull_delta.to_degrees(),
             leg.reach,
             leg.hold,
-            if leg.clamped { " CLAMP" } else { "" },
+            if leg.rest {
+                " REST"
+            } else if leg.clamped {
+                " CLAMP"
+            } else {
+                ""
+            },
         ));
     }
     line.push_str(&format!(
@@ -2313,6 +2388,45 @@ fn a_foot_that_drifted_while_bearing_the_hull_is_re_anchored_where_it_stands() {
         drifted_plant(plant, Some(Vec2 { x: 90.0, y: 180.0 }), f32::NAN, 3.5),
         None
     );
+}
+
+#[test]
+fn the_rest_pose_stands_the_calf_on_the_ground_normal_with_a_square_knee() {
+    // Flat ground: the calf hangs straight down (pi/2 in the y-down angle convention).
+    let ik = Ik {
+        l1: 11.8,
+        l2: 12.3,
+        theta0: 0.0,
+        phi0: 0.0,
+        hip_shift: Vec2::default(),
+        start: Vec2::default(),
+        target: Vec2::default(),
+        foot_shift: Vec2::default(),
+    };
+    let (hip, knee) = rest_aim(ik, 0.0, FRAC_PI_2);
+    assert!((knee - FRAC_PI_2).abs() < 1e-5, "{knee}");
+    // The thigh keeps the side it is on: it already points along +x, so it stays there and is square to
+    // the vertical calf.
+    assert!(hip.abs() < 1e-5, "{hip}");
+
+    // A thigh that reaches past the calf's direction (a knee on the other side) is squared the other
+    // way instead of snapping through the leg.
+    let (hip, _) = rest_aim(ik, FRAC_PI_2 + 0.1, FRAC_PI_2);
+    assert!((hip - PI).abs() < 1e-5, "{hip}");
+
+    // The offsets measured at arming are part of the answer, not extra.
+    let offset = Ik {
+        theta0: 0.3,
+        phi0: -0.2,
+        ..ik
+    };
+    let (hip, knee) = rest_aim(offset, 0.0, FRAC_PI_2);
+    assert!((knee - FRAC_PI_2 - 0.2).abs() < 1e-5, "{knee}");
+    assert!((hip + 0.3).abs() < 1e-5, "{hip}");
+
+    // A slope tips the calf with it: the rest pose follows the ground's normal, not the world.
+    let (_, knee) = rest_aim(ik, 0.0, FRAC_PI_2 + 0.2);
+    assert!((knee - FRAC_PI_2 - 0.2).abs() < 1e-5, "{knee}");
 }
 
 #[test]
