@@ -1640,6 +1640,28 @@ What the next check must answer:
 2. Anything violent at 10x: a hull thrown at a cycle boundary, or the holds overshooting (they use the
    same motors).
 
+### `torque_scale` 10 does not buy speed, it buys lift (2026-12-08, 03:52 log)
+
+`Highfleetcracked_2026-12-08_03-52-02.log` (build `E114F0C…`, play config `torque_scale 10`). The user:
+*"after a dozen seconds of walking to the right, the legs suddenly started lifting my ship up"*.
+
+Measured: `moved` 2.4 -> 31.6 over 13 s = **2.2 u/s**, i.e. no faster than at `torque_scale 4`; the stance
+`err` sat at 6-8 for the whole walk (the wish slides at 5 u/s, the hull does 2.2), and from t=15 the
+`rise` climbed -1.9 -> +6.9 in 5 s until the front pair could not reach the ground any more
+(`clr` 4-7, `reach 1.00 -> 1.05`, both `passive`), the hull hanging off the back pair. The pitch also
+crept -4 -> -9.3 over the same 12 s.
+
+So the stroke's force does not go into forward motion at the rate the wish asks for: the surplus becomes
+a **vertical** push (a trailing leg pushing along its own axis) that the height hold cannot absorb, and
+the stronger the motors the faster the hull climbs. `torque_scale` is back to 4.0 in the play config.
+
+The same answer applies to `m_mdl_leg_force` in `Libraries/OL.seria`: the mod's motor torque *is*
+`leg_torque(thigh) x torque_scale`, so raising the data is equivalent - and would lift the hull the same
+way. The speed has to come from somewhere else (a shorter `stance_pull` so the wish only asks what the
+hull can deliver, a higher `duty`, or a lighter hull); the stroke as it stands converts extra authority
+into lift.
+
+
 Also confirmed by the user on this build: **switching directions while walking works** - A to D and back
 mid-stride, `landed_plant` taking each swing where it really lands, and no knee ever against its limit
 (no inversion). The two things that carry it are the knee's own revolute range (15 degrees off straight)
