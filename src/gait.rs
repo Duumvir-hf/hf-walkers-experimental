@@ -87,6 +87,12 @@ const LOCAL_TO_WORLD_SLOT: usize = 0xe8;
 const SERVO_GAIN: f32 = 8.0;
 const SERVO_MAX_SPEED: f32 = 3.0;
 const SERVO_DEADBAND: f32 = 0.01;
+/// The largest correction the stance pin may apply to a foot in one frame, in game units.
+///
+/// The pin is a teleport: several units in one frame is a velocity impulse, and it is what can throw a
+/// ship into the air when a plant ends up far from its foot. A foot one or two units off is reeled in
+/// over a few frames instead.
+const PIN_MAX_STEP: f32 = 1.0;
 
 /// `Body` fields the probe reads.
 const BODY_JOINTS: usize = 0x230;
@@ -1201,6 +1207,16 @@ pub(crate) fn pin_foot(part: usize, shift: Vec2, plant: Vec2) -> bool {
     if !dx.is_finite() || !dy.is_finite() {
         return false;
     }
+
+    // Bound the correction: a teleport of several units in one frame is a velocity impulse the hull
+    // cannot absorb, and it is what throws a ship into the air when a plant ends up far from its foot
+    // (2026-12-08). A foot a couple of units off is reeled in over a few frames instead.
+    let length = (dx * dx + dy * dy).sqrt();
+    let (dx, dy) = if length > PIN_MAX_STEP {
+        (dx / length * PIN_MAX_STEP, dy / length * PIN_MAX_STEP)
+    } else {
+        (dx, dy)
+    };
 
     // SAFETY: the part belongs to the probed creature and has its own b2 body.
     unsafe { battle::move_body(part, world.x + dx, world.y + dy) };

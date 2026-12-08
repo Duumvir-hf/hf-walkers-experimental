@@ -42,6 +42,11 @@ const KNEE_FOLD: f32 = 140.0;
 /// allowed `calf_out` 130, which is 40 degrees *past* straight; the knee inverts there and the leg
 /// snaps.
 const KNEE_UNFOLD: f32 = 70.0;
+/// Half the band a joint is locked into while the trot stands still, in radians (about 2.9 degrees).
+///
+/// The pose is held by the revolute limits themselves, not by a motor torque, so the hull cannot sink
+/// under its own weight the way it does against a brake.
+const IDLE_LOCK: f32 = 0.05;
 /// A foot this far from its plant means the plants belong to another scene; stop instead of
 /// dragging the hull across the map.
 const STALE_PLANT: f32 = 200.0;
@@ -80,6 +85,12 @@ struct Leg {
     last_a2: f32,
     /// Last frame's distance from the foot to its plant (gates the stance lift).
     gap: f32,
+    /// The knee's revolute range for the gait (from the arming pose and the knee's inward direction),
+    /// restored whenever the leg leaves the idle lock.
+    limit_low: f32,
+    limit_high: f32,
+    /// Both joints are pinned by a narrow revolute limit around their standing angles (see `drive`).
+    locked: bool,
     /// The stance stroke's slide so far this stance, in game units behind the plant.
     ///
     /// It advances at `stance_pull` per stance, and only while the cycle clock runs: a trot that is
@@ -303,6 +314,9 @@ pub(crate) fn tick(config: &'static config::Config, dt: f32) {
     };
     // The stroke only runs while the cycle does: a trot that stands still must not drive the hull.
     let advance = if running && walk.ready { dt } else { 0.0 };
+    // Settled and not walking: the legs hold the pose with their revolute limits. A brake sags under
+    // load (the hull sank while the user idled) and a driven servo lets it creep; a hard limit cannot.
+    let idle = walk.ready && advance <= 0.0;
 
     let mut report: Vec<Report> = Vec::with_capacity(walk.legs.len());
     for (index, leg) in walk.legs.iter_mut().enumerate() {
@@ -314,6 +328,7 @@ pub(crate) fn tick(config: &'static config::Config, dt: f32) {
                 hull_delta,
                 balance,
                 advance,
+                idle,
                 leg,
                 settings,
                 dt,
@@ -569,6 +584,14 @@ fn landed_plant(leg: &mut Leg, settings: &config::Gait) -> Vec2 {
     let Some(foot) = gait::foot_world(leg.assembly.calf, leg.ik.foot_shift) else {
         return leg.to;
     };
+    // A foot that is still in the air did **not** land: taking it as the plant would snap the plant
+    // down onto the terrain under its x, and the pin would then drag the hull to a point it never
+    // stood on (2026-12-08: a swing into a hole with the hull rolled flung the ship into the air).
+    let ground = gait::ground_under(foot.x);
+    if !ground.is_finite() || ground - foot.y > settings.stance_grip_gap {
+        return leg.to;
+    }
+
     let shortfall = gait::distance(foot, leg.to);
     if shortfall > settings.stride.abs().max(1.0) {
         return leg.to;
@@ -583,13 +606,11 @@ fn landed_plant(leg: &mut Leg, settings: &config::Gait) -> Vec2 {
         );
     }
 
-    let ground = gait::ground_under(foot.x);
     Vec2 {
         x: foot.x,
-        y: if ground.is_finite() { ground } else { leg.to.y },
+        y: ground,
     }
 }
-
 /// A leg's position in the cycle: `clock` plus its offset, wrapped into `[0, 1)`.
 fn leg_phase(clock: f32, offset: f32) -> f32 {
     (clock + offset).rem_euclid(1.0)
@@ -662,6 +683,8 @@ fn drive(
     balance: Balance,
     // How much of the cycle this frame advanced, in seconds (`0` while the trot stands still).
     advance: f32,
+    // The trot is settled and idle: the joints are locked by their own revolute limits.
+    idle: bool,
     leg: &mut Leg,
     settings: &config::Gait,
     dt: f32,
@@ -669,6 +692,23 @@ fn drive(
     let duty = settings.duty;
     let phase = leg_phase(clock, leg.offset);
     let stance = is_stance(phase, duty);
+
+    // Standing still, hold the pose with the joints' own revolute limits: a narrow band around where
+    // each joint is now. A brake (motor speed 0) only has the leg's torque and the hull sinks under
+    // it; a limit is a hard constraint with no torque budget. Leaving the lock restores the gait range.
+    if idle && !leg.locked {
+        let hip = gait::joint_angle(leg.assembly.hip);
+        let knee = gait::joint_angle(leg.assembly.knee);
+        if hip.is_finite() && knee.is_finite() {
+            crate::battle::limit_joint(leg.assembly.hip, hip - IDLE_LOCK, hip + IDLE_LOCK);
+            crate::battle::limit_joint(leg.assembly.knee, knee - IDLE_LOCK, knee + IDLE_LOCK);
+            leg.locked = true;
+        }
+    } else if !idle && leg.locked {
+        crate::battle::set_angle_limit(leg.assembly.hip, false);
+        crate::battle::limit_joint(leg.assembly.knee, leg.limit_low, leg.limit_high);
+        leg.locked = false;
+    }
 
     if stance && !leg.stance {
         // The swing just planted. The servo can lag the swing's fast half, so the foot often lands
@@ -909,13 +949,10 @@ fn drive(
         // the plant only torques the hull around (the 16:44 log lifted it 12 units). Let it hang.
         gait::set_motor(leg.assembly.hip, 0.0, 0.0);
         gait::set_motor(leg.assembly.knee, 0.0, 0.0);
-    } else if advance <= 0.0 && stance {
-        // Standing still: brake both joints with the leg's own torque and command nothing else. The
-        // hull keeps the pose it stopped in, which is what "do not move until I do" means; a driven
-        // servo lets a loaded hull creep through the deadband, and 2026-12-08 it drifted 14 units and
-        // rolled the hull over while the user was idling.
-        gait::set_motor(leg.assembly.hip, 0.0, torque);
-        gait::set_motor(leg.assembly.knee, 0.0, torque);
+    } else if idle {
+        // The joints are locked by their revolute limits; leave the motors off so nothing fights them.
+        gait::set_motor(leg.assembly.hip, 0.0, 0.0);
+        gait::set_motor(leg.assembly.knee, 0.0, 0.0);
     } else {
         gait::drive_joint(leg.assembly.hip, hip_rate, torque, settings.servo_speed);
         gait::drive_joint(leg.assembly.knee, knee_rate, torque, settings.servo_speed);
@@ -934,11 +971,14 @@ fn drive(
     // keeps pulling and the hull is what moves. Inside `foot_capture` the foot is snapped onto the
     // heightmap under it, which is the leg-contact clamp From the Depths uses.
     let gap = gait::distance(report.foot, leg.plant);
-    let plant_grip = stance && !passive && settings.stance_grip && gap <= settings.stance_grip_gap;
+    // A locked leg is held by its limits; pinning its foot as well would only fight them.
+    let plant_grip =
+        stance && !passive && !idle && settings.stance_grip && gap <= settings.stance_grip_gap;
     let ground_here = gait::ground_under(report.foot.x);
     let clearance = ground_here - report.foot.y;
     let capture = stance
         && !passive
+        && !idle
         && settings.foot_capture > 0.0
         && clearance.is_finite()
         && clearance <= settings.foot_capture;
@@ -1059,6 +1099,9 @@ fn arm(creature: usize, settings: &config::Gait) -> Option<Walk> {
             last_a1: 0.0,
             last_a2: 0.0,
             gap: f32::MAX,
+            limit_low: 0.0,
+            limit_high: 0.0,
+            locked: false,
             slide: 0.0,
             short_logged: false,
         })
@@ -1140,6 +1183,8 @@ fn take_models(walk: &mut Walk) -> bool {
         } else {
             (rest_joint - fold, rest_joint + unfold)
         };
+        leg.limit_low = low;
+        leg.limit_high = high;
         crate::battle::limit_joint(leg.assembly.knee, low, high);
         seen.push((index, leg.assembly, leg.offset, ik, leg.corner, plant));
     }
