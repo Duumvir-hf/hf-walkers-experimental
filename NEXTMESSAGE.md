@@ -6,17 +6,36 @@ people's LLMs and it is stale.**
 
 ## The task this file is for
 
-Find and implement a fix for **one** defect: **while walking, the hull rotates about the pitch axis, and
-once it rotates far enough the pair of legs at one end loses the ground; from then on the walk degrades
-(nose-up ramp, legs out of reach, sometimes a somersault).**
+Find and implement a fix for **one** defect: **while walking, the hull rotates about the pitch axis, its
+*leading* end rises, and the leading pair of legs is stretched until it is out of reach; from then on the
+walk degrades (legs out of reach, sometimes a somersault).**
 
-Symptom in the user's words, 2026-12-08: *"holding A tilts the hull clockwise, thus putting the back legs
-out of reach"*; earlier: *"holding D, the ship almost instantly tilted and put the front legs out of
-reach"*. So it is **direction-symmetric**: whichever pair is at the *leading* end in the travel direction
-loses the ground first.
+The user's statements (2026-12-08), in his words, are the ground truth for *what happens*:
 
-This has been the repeating failure across ~11 sessions. Everything else (stride length, speed, scaling,
-plant placement) has been made to work; this one has not.
+* *"holding A tilts the hull clockwise, thus putting the legs out of reach"*;
+* *"holding D, the ship almost instantly tilted and put the front legs out of reach"*;
+* and the correction to this file: **"it's not the trailing, it's the leading pair. hold A = clockwise,
+  hold D = counter-clockwise."**
+
+So the invariant to design against:
+
+| key held | travel | hull rotation | the end that rises | the pair that loses the ground |
+|---|---|---|---|---|
+| **A** | towards `-x` | **clockwise** | the `-x` end | the pair at the `-x` end = **the leading pair** |
+| **D** | towards `+x` | **counter-clockwise** | the `+x` end | the pair at the `+x` end = **the leading pair** |
+
+In other words: **the leading end rear-up**, which is the same thing the design notes describe as inherent
+to the stroke ("the stroke's drive force sits at the feet, below the hull's centre, so the hull rears up at
+the leading end"). The failure is that the rear-up is not arrested and the leading legs run out of reach.
+
+**Sign trap, check this before coding anything keyed on "leading":** `pitch` is the hull's angle delta
+since arming, **positive = the `+x` end down**. So A (clockwise, the `-x` end up) is `pitch` **positive**,
+and D is `pitch` **negative**. And note that the mod derives "front" from the editor's front/back hip
+designation, which the user may have inverted on his rig — in the 04-55 log (walking toward `-x`) the pair
+that actually lost the ground was the mod's **front** (`+x`) pair, which under his labels would be the
+*leading* one only if his designation is mirrored. **Ask him which end of the model his editor calls the
+front before writing a rule that says "the leading pair".**
+
 
 ## Where the code is
 
@@ -109,11 +128,12 @@ trot <t> s walking dir <+-1>: | <i> stance|swing <corner> hip (x, y) a1 <deg> a2
 * **They still lose.** That same run held `pitch +5.9` for 20 s. The pushes are ~4-7 units of *wish
   height*, through legs whose stance geometry is already near its limit, at a rate the servo tracks to only
   a few degrees.
-* **The failure is a two-stage collapse.** 04-55 log (walking backwards, size 24.1 leg): `rise` +4.4..+5.5,
-  pitch −5.7 → −8.9 while the front pair is **cone-clipped every frame** (`thigh +73->+45`, `+105->+45`,
-  30-60 degrees of the solved pose thrown away); then at 15.1 s the front-right hip is **25.5 above the
-  ground on a 24.1-unit leg** and the leg goes `passive (plant out of reach)`; the pitch then ran
-  −10.6 → −33.7 in 0.8 s (26 deg/s) and the hull somersaulted (`angle` 401 → 1183).
+* **The failure is a two-stage collapse.** 04-55 log (walking toward `-x`, i.e. **A**): `rise` +4.4..+5.5,
+  `pitch` −5.7 → −8.9 — i.e. the `+x` end **up**, which is the leading end in the user's terms — while the
+  pair at that end is **cone-clipped every frame** (`thigh +73->+45`, `+105->+45`, 30-60 degrees of the
+  solved pose thrown away); then at 15.1 s one hip at that end is **25.5 above the ground on a 24.1-unit
+  leg** and the leg goes `passive (plant out of reach)`; the pitch then ran −10.6 → −33.7 in 0.8 s
+  (26 deg/s) and the hull somersaulted (`angle` 401 → 1183).
 * **Once one end has no grounded foot, the pitch is unrecoverable by construction.** The couple needs a
   reaction at both ends; with only one pair grounded its correction degenerates into a pure upward push
   (measured: `rise +6.8` but the back-left hold at **−1.0**, i.e. pushing that end up). The two holds are
@@ -121,7 +141,10 @@ trot <t> s walking dir <+-1>: | <i> stance|swing <corner> hip (x, y) a1 <deg> a2
 * **The arming is level while the ground is not**, so one pair always starts at the extreme: e.g.
   07-43 log back pair armed `hip 20.9 above the ground` (0.87 of reach, ~2 units of slack) against the
   front pair's 17.2 (0.71). The pair with no slack is the one that dies first, and which pair that is
-  depends on the slope — hence A vs D asymmetry.
+  depends on the slope.
+* **Direction asymmetry has the same root.** Which pair leads depends on the key held, so a rig that armed
+  with one pair tight will fail in one direction and walk in the other: measured 07-26 log, **A 0.6 u/s
+  (steps in place) against D 3.9 u/s** on the same spawn.
 * **The stroke itself produces the pitch.** It drives at the feet, below the hull's centre of mass, so the
   leading end rears. This is inherent to "hull moves through the legs".
 
