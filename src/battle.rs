@@ -628,7 +628,7 @@ fn lowest_point(creature: usize) -> Option<f32> {
 /// Only parts with their own b2 body are moved: the frame (whose fixtures are the whole hull) and the
 /// free bodies (legs, guns, engines). A mounted part owns no body and its `+0x128/+0x12c` is **local
 /// to its master**, so it follows the frame by itself; writing its field would displace it twice.
-fn shift_creature(creature: usize, delta: f32) -> usize {
+pub(crate) fn shift_creature(creature: usize, delta: f32) -> usize {
     let mut moved = 0_usize;
 
     patches::walk_parts(creature, &mut |part| {

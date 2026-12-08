@@ -271,6 +271,12 @@ pub(crate) fn tick(config: &'static config::Config, dt: f32) {
                 *run = None;
                 return;
             }
+            // Lower a hull that armed too high for its legs to work, then measure everything again from
+            // the pose it will actually stand in (the plants are taken from the feet).
+            if lower_hull_to_its_legs(walk) && !take_models(walk) {
+                *run = None;
+                return;
+            }
             walk.armed = true;
             log_setup(walk, settings);
         }
@@ -472,6 +478,56 @@ fn at_rest(creature: usize) -> bool {
     let steady = hull_angle_rate(creature).map_or(true, |rate| rate.abs() <= ARM_RATE_LIMIT);
 
     slow && steady
+}
+
+/// The fraction of the leg the hips are made to stand at when the trot arms.
+///
+/// **TEMPORARY (user request, 2026-12-08):** a hard clamp for testing the rest of the gait. The spawn
+/// placement puts the hull where its own lowest point is `spawn_clearance` above the terrain, which on
+/// sloped ground leaves one pair at 0.87-0.90 of its legs - no horizontal room, so the plants come down
+/// under the hips and the hull can only step in place. Arming lowers the hull until its hips average
+/// this fraction of the legs' reach. It never lifts a hull. The real fix is to place and tilt the arming
+/// pose from the legs' geometry; this is the blunt version so the gait itself can be judged.
+const ARM_EXTENSION: f32 = 0.74;
+
+/// Lowers the hull so its hips stand at [`ARM_EXTENSION`] of the legs' reach. Returns whether it moved.
+fn lower_hull_to_its_legs(walk: &Walk) -> bool {
+    let mut total = 0.0;
+    let mut reach: f32 = 0.0;
+    let mut count = 0_usize;
+    for leg in &walk.legs {
+        let Some(hip) = gait::hip_point(leg.assembly) else {
+            continue;
+        };
+        let ground = gait::ground_under(hip.x);
+        if !ground.is_finite() {
+            continue;
+        }
+
+        total += ground - hip.y;
+        reach = leg.ik.l1 + leg.ik.l2;
+        count += 1;
+    }
+
+    if count == 0 || reach <= 0.0 {
+        return false;
+    }
+
+    let mean = total / count as f32;
+    let target = ARM_EXTENSION * reach;
+    let delta = mean - target;
+    if delta <= 0.0 {
+        return false;
+    }
+
+    let moved = crate::battle::shift_creature(walk.creature, delta);
+    log::info!(
+        "hf_walkers: trot hull armed {mean:.1} over the ground ({:.2} of its legs); lowered {delta:.1} \
+         to {target:.1} ({ARM_EXTENSION:.2}) on {moved} bodies",
+        mean / reach
+    );
+
+    moved > 0
 }
 
 /// The hull's own b2 angle, through the creature's frame part.
@@ -940,13 +996,24 @@ fn stance_correction(
     }
 }
 
-/// Whether a foot has landed far enough from the hip to carry the hull.
+/// Whether a foot that has landed is far enough from the hip to carry the hull.
 ///
 /// The counterpart of [`PLANT_MIN_EXTENSION`] for a landing: a foot that came down folded under the
 /// hip is not a step, and taking it as the plant keeps the leg in the band the cones forbid, so every
 /// later step starts from the fold.
 fn landing_extends(hip: Vec2, foot: Vec2, reach: f32) -> bool {
     reach <= 0.0 || gait::distance(hip, foot) >= PLANT_MIN_EXTENSION * reach
+}
+
+/// Whether a landing sits **ahead** of its hip in the direction the hull is walking.
+///
+/// A stance only ever slides its wish further back, so a plant that lands behind the hip has no stroke
+/// left in it: the leg pulls the hull the wrong way and the two pairs cancel each other out. That is the
+/// whole of the 2026-12-08 07:43 stall - the back pair's plants sat 4.0 to 4.7 units ahead while the
+/// front pair's sat 0.4 to 0.9 units **behind**, and the hull rocked between `moved -13` and `-16` for
+/// eighteen seconds without advancing, which the user saw as "bouncing back and walking in place".
+fn landing_leads(hip_x: f32, foot_x: f32, direction: f32) -> bool {
+    (foot_x - hip_x) * direction > 0.0
 }
 
 /// Where a stance that has just begun must hold its foot.
@@ -956,7 +1023,7 @@ fn landing_extends(hip: Vec2, foot: Vec2, reach: f32) -> bool {
 /// log: 10-14 u/s against a 5 u/s gait, with the hull tipping 12-30 degrees), so the stance takes the
 /// foot where it actually landed instead, on the planned plant's terrain height. A foot that is
 /// further off than a whole stride is a different step and the planned plant wins.
-fn landed_plant(leg: &mut Leg, settings: &config::Gait) -> Vec2 {
+fn landed_plant(leg: &mut Leg, settings: &config::Gait, direction: f32) -> Vec2 {
     let Some(foot) = gait::foot_world(leg.assembly.calf, leg.ik.foot_shift) else {
         return leg.to;
     };
@@ -981,6 +1048,15 @@ fn landed_plant(leg: &mut Leg, settings: &config::Gait) -> Vec2 {
     // it wins.
     let hip = gait::hip_point(leg.assembly).unwrap_or(foot);
     if !landing_extends(hip, foot, leg.ik.l1 + leg.ik.l2) {
+        return leg.to;
+    }
+
+    // A landing behind the hip has no stroke in it: the stance only ever slides its wish further back,
+    // so that leg pulls the hull the wrong way and cancels the pair that is planted ahead. 2026-12-08
+    // 07:43: the back pair planted 4.0-4.7 ahead, the front pair 0.4-0.9 **behind**, and the hull
+    // rocked between `moved -13` and `-16` for eighteen seconds without advancing. The plan is ahead of
+    // the hip by construction, so it wins.
+    if !landing_leads(hip.x, foot.x, direction) {
         return leg.to;
     }
 
@@ -1111,7 +1187,7 @@ fn drive(
         // short of the planned point; pinning that point anyway reels the hull toward it at whatever
         // speed the lag left (the 2026-12-07 log: 10-14 u/s against a 5 u/s gait). Take the foot
         // where it actually landed instead, as long as it is still the same step.
-        leg.plant = landed_plant(leg, settings);
+        leg.plant = landed_plant(leg, settings, direction);
     } else if !stance && leg.stance {
         // The stance just lifted: the next plant is ahead of where the hip is now.
         leg.from = leg.plant;
@@ -2549,6 +2625,24 @@ fn a_step_down_the_leg_cannot_span_is_planted_before_the_drop() {
         plant_toward(Vec2::default(), 16.0, reach, |_| f32::NAN),
         None
     );
+}
+
+#[test]
+fn a_landing_behind_the_hip_is_not_a_step() {
+    // The 2026-12-08 07:43 stall, walking toward -x: the front pair's plants sat 0.4-0.9 units **behind**
+    // their hips while the back pair's sat 4 ahead, so one stance pulled the hull back and the other
+    // forward and the hull rocked in place for eighteen seconds.
+    let front = (402.8_f32, 403.8_f32);
+    let back = (367.2_f32, 363.8_f32);
+    assert!(!landing_leads(front.0, front.1, -1.0));
+    assert!(landing_leads(back.0, back.1, -1.0));
+
+    // The same feet the other way round when the hull walks toward +x.
+    assert!(landing_leads(front.0, front.1, 1.0));
+    assert!(!landing_leads(back.0, back.1, 1.0));
+
+    // A foot exactly under the hip has no stroke in either direction.
+    assert!(!landing_leads(0.0, 0.0, 1.0));
 }
 
 #[test]

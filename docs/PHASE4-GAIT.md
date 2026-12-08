@@ -1996,6 +1996,42 @@ Still open, and the next build if this one is clean: the arming is **level while
 on sloped ground one pair always arms near the extremes (0.90 back against 0.68 front here) - that is why
 A and D behave so differently. Tilting the arming pose to the terrain under the feet is the fix.
 
+### The stall was one pair planting behind its hip (2026-12-08, 07:43 log)
+
+`Highfleetcracked_2026-12-08_07-43-16.log`, the arming-gate build, 3-second cycle. User: *"holding A made
+the walker walk properly for once, but upon encountering a slight corner of the terrain mesh, it started
+ever-so-slightly bouncing back and walking in place."*
+
+Measured: it advanced to `moved -16.1` by 16.3 s (about 1 u/s) and then **rocked between -13.6 and -14.6
+for the next eighteen seconds** without advancing, hull velocity ~0. The cause is one column of the frame
+log:
+
+| time | back pair's wish vs its hip | front pair's wish vs its hip |
+|---|---|---|
+| 22.0 s | +4.7 ahead | **-0.4 behind** |
+| 26.6 s | +4.2 ahead | **-0.9 behind** |
+| 32.6 s | +4.4 ahead | **-0.8 behind** |
+
+A stance only ever slides its wish **further back**, so a plant that landed behind the hip has no stroke
+left: that pair pulls the hull the wrong way and cancels the pair planted ahead. Repeating, it is a
+standing oscillation, which is exactly "bouncing back and walking in place". The 4.0-4.7 ahead on the
+back pair is also only half of what the config asks (0.85 x 10), because at 0.88 of reach the horizontal
+room is `sqrt(21.7^2 - 21.3^2)` = 4.2 units - the same too-high arming as before, seen from another side.
+
+Two changes, 143 tests, DLL `6252D3F9...18773C` (612 864 B):
+
+* **`landing_leads`**: a landing behind its hip is not a step; the planned plant (ahead by construction)
+  wins, exactly as the fold guard already handled a landing that was too close.
+* **A temporary hard height clamp** (`ARM_EXTENSION` 0.74, user request): at arming the hull is lowered
+  until its hips average 0.74 of the legs' reach, by `shift_creature`, then the model is re-taken so the
+  plants come off the corrected pose. It never lifts a hull, and it logs
+  `hull armed N over the ground (0.88 of its legs); lowered M to T`. This is the blunt version, so the
+  gait can be judged while the proper fix (place and tilt the arming pose from the legs' geometry) waits.
+
+Correction to an earlier note in this log: folding the knees **can** drive a stretched hull down - at 0.88
+of reach there is fold down to about 0.5 left. The height hold cannot, but only because its reference is
+the *arming* pose, not the leg geometry. That is why the clamp is a placement change and not a gain.
+
 ## Damage and failure
 Legs are ordinary damageable parts.
 A destroyed thigh/calf breaks its chain; the controller drops that chain and keeps the rest walking,
