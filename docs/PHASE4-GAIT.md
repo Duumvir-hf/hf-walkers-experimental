@@ -1664,6 +1664,22 @@ Trap paid for in this build: `ground_normal_angle` and the old `rest_aim` read t
 unit test calling them took the test process down with `STATUS_ACCESS_VIOLATION`. The normal is now
 computed by the caller and `rest_aim` takes it as an argument - keep engine reads out of pure functions.
 
+### The thigh cone is 45 degrees now, and that may also be the slow walk (2026-12-08, later still)
+
+User: a back leg got stuck with *"its thigh … stuck at 90deg, facing downwards"* when switching D -> A,
+and the trailing leg's thigh *"angled downwards way too much"* (possibly the cause of the slow walk, or a
+symptom). The clamp already existed - `limbed` keeps every solved pose inside `thigh_cone_degrees` either
+side of the **arming** angle, measured in the hull's frame - but the play config still carried **105**
+from the early tuning.
+
+Change: `thigh_cone_degrees` **105 -> 45** in the play config (the code default was already 45). The
+trailing thigh pointing far down is the same fault as the lift: a leg pushing along its own axis from
+below pushes the hull *up*, not forward, which is consistent with both the 2.2 u/s and the climbing.
+
+Cost to watch: the swing used up to ~67 degrees of thigh delta, so some swings will clip. `lift` 8.0
+first, cone 50-55 second.
+
+
 
 ### `torque_scale` 10 does not buy speed, it buys lift (2026-12-08, 03:52 log)
 
