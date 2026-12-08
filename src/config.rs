@@ -59,6 +59,7 @@
 //!     "stance_pin": true,
 //!     "height_gain": 0.6,
 //!     "pitch_gain": 0.30,
+//!     "hold_gain": 1.0,
 //!     "thigh_cone_degrees": 45.0,
 //!     "calf_in_degrees": 90.0,
 //!     "calf_out_degrees": 45.0,
@@ -444,6 +445,15 @@ pub(crate) struct Gait {
     /// leading end (2026-12-08: 23 degrees in two seconds) and the trailing legs lose the ground. The
     /// term pushes the low end up and pulls the high end down through the legs. `0` turns it off.
     pub(crate) pitch_gain: f32,
+    /// How strongly a stance leg's wish pulls the hull back to where it stood when the trot stopped, in
+    /// game units of wish offset per unit of hull drift.
+    ///
+    /// Nothing drives a standing hull, but nothing holds it either: the struts are re-lengthed from
+    /// their current anchors every frame and the motors switch off inside a small deadband, so a loaded
+    /// hull creeps through the legs' articulation (2026-12-08: 5 units of drift while idle with the
+    /// foot targets still exactly on their plants). This is the stroke's lever used as a position hold,
+    /// and it is only applied while the trot stands still. `0` turns it off.
+    pub(crate) hold_gain: f32,
     /// How far the thigh may swing either side of its arming angle, in degrees (the movement cone).
     pub(crate) thigh_cone_degrees: f32,
     /// How far the knee may fold inwards from its arming angle, in degrees (the 2 in the 2:1 cone).
@@ -481,6 +491,7 @@ impl Default for Gait {
             stance_pin: true,
             height_gain: 0.6,
             pitch_gain: 0.30,
+            hold_gain: 1.0,
             thigh_cone_degrees: 45.0,
             calf_in_degrees: 90.0,
             calf_out_degrees: 45.0,
