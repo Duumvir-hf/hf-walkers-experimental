@@ -1507,6 +1507,44 @@ What the next check must answer:
    going `passive`.
 3. Do the knees stay out of their fold limit (`calf +70` clipping with the foot in the air)?
 
+### The roll is now a slow, undamped sway (2026-12-08, 03:10 log)
+
+`Highfleetcracked_2026-12-08_03-10-43.log` (build `50927874…`). The user: *"it lessened the roll
+problem, but it's still present."*
+
+**The contact gate worked**: two walking episodes, 4.4 and 4.0 u/s, **no `passive` leg in a single
+frame** (326 frames), no knee against its fold limit, `reach >= 0.95` on 13 samples out of the whole
+run, and `re-anchored at its foot` fired only twice. What is left is a slow sway on **flat** ground
+(the ground under the hull moves 168.5 -> 169.5 over the whole walk):
+
+| t | hull y | gap above the ground | pitch | rise |
+|---|---|---|---|---|
+| 3 | 147.4 | 21.1 | +1.7 | -3.9 |
+| 9 | 138.5 | 30.4 | +6.3 | +5.3 |
+| 18 | 147.8 | 21.7 | -5.2 | -3.4 |
+
+Nine units up, nine again down, with the pitch in phase: a ~10 s half-period, **not growing and not
+decaying**. Both holds are pure P, and on a 1.78 M hull the servo is a soft spring, so a step that
+lifts the hull is answered at ~0.5 u/s. The pitch rate term does nothing at this rate: 0.02 rad/s x
+`pitch_rate_gain` 1.0 is 0.4 units against the P's 2.
+
+Changes in this build (136 tests):
+
+* **`height_rate_gain`** (new key, `1.0` in play): the hull's own `vy` (frame part, y points down, so
+  the rate of rise is `-vy`) is added to the height hold. The P was answering a 9-unit error with a
+  3-unit wish; the D now works on the rate that got it there.
+* `pitch_rate_gain` 1.0 -> **3.0** in the play config, for the same reason: it is a PD, and 1.0 was a
+  one-second time constant against a ten-second mode.
+
+What the next check must answer:
+
+1. Does the hull stop pumping (gap and pitch flat within a couple of degrees over a 20 s walk)?
+2. Any overshoot now: a `rise` that oscillates the *other* way, or a hull that shudders at the cycle
+   boundary (the D terms react to the step's impulse)? `height_rate_gain` down first, then
+   `pitch_rate_gain`.
+3. Whether the remaining lean has a *direction* (it would then be the drive couple, not the loop).
+
+
 
 
 ## Damage and failure
