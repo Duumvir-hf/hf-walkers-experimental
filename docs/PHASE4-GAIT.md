@@ -1907,6 +1907,41 @@ new risk is the one the `landed_plant` comment has always named: keeping a plan 
 pin pulls the hull toward it, so if the hull gets **yanked forward on a short landing**, the fold guard is
 the culprit and the fix is to shorten the plan instead of keeping it.
 
+### It is slow because it is walking on stilts (2026-12-08, 07:21 log)
+
+`Highfleetcracked_2026-12-08_07-21-30.log`, the fold-guard build with `spawn_clearance 11`. User: the
+clamp works, the trailing legs are no longer bent under the ship, *"the only complaint left is that it's
+fucking SLOOOW"*.
+
+The fold guard did what it was for: **0 passive leg-frames**, the front pair's stance `reach` 0.83-0.87
+instead of 0.49-0.62, `err` 4-6.5 (which on a stance is the stroke's own 5.5, not a collapse), the servo
+tracking its aim within 2-3 degrees, feet not slipping (`v` ~0 on every stance), and the hull no longer
+folds. Speed went from 1.1-2.3 to **3.0 u/s average, 3.6-3.8 in the later windows**.
+
+Why not 5, measured:
+
+* the stroke commands exactly `stance_pull / (duty * period)` = 5.5 / 1.1 = **5.0 u/s**, so the command was
+  never the problem - the hull simply does not deliver it;
+* **it is walking on stilts.** `spawn_clearance 11` arms the hips **21.8 and 20.9 units above the ground
+  on a 24.1-unit leg** (0.90 and 0.87). At that height the horizontal room is `sqrt(24.1^2 - 21.8^2)` =
+  10.3 units and the plant margin (`0.90 * reach`) allows less, so the arming plants sit **2.3 and 2.9
+  units from the hip** (the `-> 2` / `-> 3` candidate index says they were clamped) and a 10-unit stride
+  cannot be placed at all;
+* the corresponding evidence is that **the hull got faster the lower it sat**: it sank from `rise -6.7` to
+  `+1.8` over the run, and the 4-second windows rose 2.3 -> 3.8 u/s as it did. The previous log, armed at
+  0.53 (too low), had the opposite failure. The useful band is in between, which is exactly
+  `PLANT_MIN_EXTENSION` = 0.70-0.78.
+
+So the installed play config now has **`spawn_clearance` 8.0** (11.0 was this build's arming, 5.0 the
+log before it). Config only, no rebuild: DLL stays `D889D1F4...E7C9222`.
+
+Watch in the next log: the arming line should read **"hip 16-18 above the ground"** on a 24.1-unit leg and
+the arming plants should sit **8-11 units ahead** of the hip instead of 2-3; the speed should climb toward
+the commanded 5.0 u/s; and `reach` at the end of a stance should sit under ~0.9 without `kept_plant`
+firing. If it is still short of 5 after that, the next lever is the stride itself, raised together with
+`stance_pull` (`stride 12` with `stance_pull 6.6` keeps the design's `stance_pull = duty * stride`), and
+`pitch_bias 0.10` is still untouched for the 5-11 degree lean the stroke produces.
+
 ## Damage and failure
 Legs are ordinary damageable parts.
 A destroyed thigh/calf breaks its chain; the controller drops that chain and keeps the rest walking,
