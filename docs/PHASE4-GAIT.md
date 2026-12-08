@@ -1328,6 +1328,44 @@ What the next check must answer:
 2. Does the knee stay whole while idle? The `calf` column should never pass 70 on the unfold side.
 3. Does walking still start cleanly from the brake (the first step is not stiff)?
 
+### Standing is now a joint limit, and the pin is bounded (2026-12-08, 02:08 log)
+
+`Modloader\logs\Highfleetcracked_2026-12-08_02-08-55.log` (build `BCA821CF…`, `walkersmall2`). The user:
+"you slightly overtuned it. now, the hull sinks while staying still. walking after sinking for ~3 s
+makes the back legs freak out"; and on the second engagement, holding A, the hull pitched 25-35 degrees,
+a leg stepped into nothing "because of the hull's roll offsetting the leg's reach" and **flung the hull
+into the air** (screenshot: hull mid-air, 90 degrees).
+
+* A **brake cannot hold a hull**: a motor at speed 0 only has the leg's torque, and the hull's weight
+  wins slowly, so the pose sags while standing. Worse, the sag then arrives as a large `rise` error at
+  the first step, and the holds answer it with a huge wish offset — the "back legs freak out".
+* A foot that lands with no ground under it was accepted as the plant, and `landed_plant` then snapped
+  the plant's y down onto the terrain under the foot's x. The **pin** then teleported the foot to that
+  point, and a multi-unit teleport is a velocity impulse — the fling.
+
+Changes in this build (`C86A22F9…`, 126 tests):
+
+* **Standing is held by the joints' own revolute limits.** Once the trot is settled and idle, each
+  joint's range is narrowed to `IDLE_LOCK` (about 2.9 degrees) around its current angle, and the motors
+  are switched off: a limit is a hard constraint with no torque budget, so the hull cannot sink. The
+  gait range is restored the frame the cycle starts, and the pose is inside both ranges, so neither
+  transition snaps. The pin and the capture are skipped while locked (they would fight the limits).
+* **`landed_plant` refuses a foot that is not on the ground** (clearance > `stance_grip_gap`): it keeps
+  the planned plant instead of snapping a plant onto terrain the foot never reached.
+* **The pin's correction is bounded to `PIN_MAX_STEP` (1 unit/frame)**, so no teleport can be a large
+  impulse; a foot two units off is reeled in over a few frames.
+
+What the next check must answer:
+
+1. Idle: does the hull stay exactly where it is (`rise`, `pitch`, `moved` flat) instead of sinking?
+2. The first step after idling: no more "freak out" (the holds have nothing to correct now)?
+3. The fling: does a swing that lands in the air now leave the hull alone (the leg goes `passive` /
+   `plant out of reach` instead)?
+4. Still open: the 25-35 degree pitch while walking. If it still rears, the lever is `pitch_gain` (0.45)
+   and, if the legs are the limit rather than the hold, `leading_step` (1.15 puts the plant at ~0.94 of
+   the reach, which leaves the legs little authority).
+
+
 ## Damage and failure
 
 Legs are ordinary damageable parts.
