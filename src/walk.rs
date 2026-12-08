@@ -56,7 +56,7 @@ const KNEE_FOLD: f32 = 140.0;
 /// How far the knee may unfold from its arming pose, in degrees.
 ///
 /// The deployed pose is the L (the calf is 90 degrees from the thigh), so straight is 90 degrees away
-/// and this stops 15 short of it — nearly straight, and still impossible to invert. The old movement
+/// and this stops 15 short of it Р Р†Р вЂљРІР‚Сњ nearly straight, and still impossible to invert. The old movement
 /// cone allowed `calf_out` 130, which is 40 degrees *past* straight; the knee inverts there and the leg
 /// snaps. `battle::limit_joint` writes this into the **joint** as well, so the aim cone in the config
 /// cannot loosen it: widening only `calf_out_degrees` past this value does nothing at all.
@@ -82,6 +82,22 @@ const GROUND_LOST_LEGS: usize = 2;
 const AIRBORNE_GAP: f32 = 100.0;
 /// The leg reach the authored distances are scaled from (the default rig's `l1 + l2`).
 const REFERENCE_REACH: f32 = 24.0;
+
+/// How much bigger this leg is than the reference rig the config's distances are written for.
+///
+/// Every distance in the gait is a *length*, so a leg twice as long needs twice the swing clearance and
+/// twice the contact band, or it walks in half-size clothing. 2026-12-08, the `walkersmall2biglegs` spawn:
+/// `reach 47.5` (scale 1.98), and the 8-unit swing lift, the 2-unit grip band and the 3.5-unit plant snap
+/// were all still sized for the 24-unit rig, so the feet dragged, the plants were taken near the hips and
+/// the hull climbed out of its legs within six seconds. `stride`, `stance_pull` and `stance_lift` were
+/// already scaled; these are the rest.
+fn leg_scale(reach: f32) -> f32 {
+    if reach > 1.0 {
+        (reach / REFERENCE_REACH).clamp(0.5, 3.0)
+    } else {
+        1.0
+    }
+}
 
 /// One leg of the trot.
 #[derive(Clone, Copy, Debug)]
@@ -410,10 +426,11 @@ pub(crate) fn tick(config: &'static config::Config, dt: f32) {
     // Latch the walk once every foot is down (or cannot be: an idle or passive leg). Until then the
     // cycle and the stroke stay frozen and the legs only reach for their plants.
     if !walk.ready {
-        walk.ready = report
-            .iter()
-            .zip(walk.legs.iter())
-            .all(|(entry, leg)| entry.idle || entry.passive || leg.gap <= settings.stance_grip_gap);
+        walk.ready = report.iter().zip(walk.legs.iter()).all(|(entry, leg)| {
+            entry.idle
+                || entry.passive
+                || leg.gap <= settings.stance_grip_gap * leg_scale(leg.ik.l1 + leg.ik.l2)
+        });
         if walk.ready {
             log::info!("hf_walkers: trot walking: every foot is on its plant");
         }
@@ -954,7 +971,7 @@ struct Balance {
 /// The stroke drives the hull by pulling at the feet, below the hull's centre: it drags the hull up as
 /// the targets slide away from their hips (2026-12-08: `+7.6` units in the first walking second) and
 /// rears it up at the leading end (`+23` degrees in two) until the trailing legs lose the ground. Both
-/// errors are corrected with the only lever a stance leg has — where it wants its foot:
+/// errors are corrected with the only lever a stance leg has Р Р†Р вЂљРІР‚Сњ where it wants its foot:
 ///
 /// * a wish **above** the plant shortens the leg, so the hull is pulled back down onto its feet;
 /// * a wish **below** the plant lengthens it, so that end of the hull is pushed up.
@@ -1023,7 +1040,7 @@ fn landing_leads(hip_x: f32, foot_x: f32, direction: f32) -> bool {
 /// log: 10-14 u/s against a 5 u/s gait, with the hull tipping 12-30 degrees), so the stance takes the
 /// foot where it actually landed instead, on the planned plant's terrain height. A foot that is
 /// further off than a whole stride is a different step and the planned plant wins.
-fn landed_plant(leg: &mut Leg, settings: &config::Gait, direction: f32) -> Vec2 {
+fn landed_plant(leg: &mut Leg, settings: &config::Gait, direction: f32, grip: f32) -> Vec2 {
     let Some(foot) = gait::foot_world(leg.assembly.calf, leg.ik.foot_shift) else {
         return leg.to;
     };
@@ -1031,7 +1048,7 @@ fn landed_plant(leg: &mut Leg, settings: &config::Gait, direction: f32) -> Vec2 
     // down onto the terrain under its x, and the pin would then drag the hull to a point it never
     // stood on (2026-12-08: a swing into a hole with the hull rolled flung the ship into the air).
     let ground = gait::ground_under(foot.x);
-    if !ground.is_finite() || ground - foot.y > settings.stance_grip_gap {
+    if !ground.is_finite() || ground - foot.y > grip {
         return leg.to;
     }
 
@@ -1060,7 +1077,7 @@ fn landed_plant(leg: &mut Leg, settings: &config::Gait, direction: f32) -> Vec2 
         return leg.to;
     }
 
-    if shortfall > settings.stance_grip_gap && !leg.short_logged {
+    if shortfall > grip && !leg.short_logged {
         leg.short_logged = true;
         log::info!(
             "hf_walkers: trot {} landed {shortfall:.1} short of its plant (the servo lags the swing); \
@@ -1164,6 +1181,12 @@ fn drive(
     let duty = settings.duty;
     let phase = leg_phase(clock, leg.offset);
     let stance = is_stance(phase, duty);
+    // Distances are lengths, so the ones the config writes in absolute units are scaled to this leg:
+    // a 47-unit leg needs a 4-unit contact band, not the 2 units a 24-unit leg wants.
+    let scale = leg_scale(leg.ik.l1 + leg.ik.l2);
+    let grip = settings.stance_grip_gap * scale;
+    let capture = settings.foot_capture * scale;
+    let swing_lift = settings.lift * scale;
 
     // Standing still, hold the pose with the joints' own revolute limits: a narrow band around where
     // each joint is now. A brake (motor speed 0) only has the leg's torque and the hull sinks under
@@ -1187,7 +1210,7 @@ fn drive(
         // short of the planned point; pinning that point anyway reels the hull toward it at whatever
         // speed the lag left (the 2026-12-07 log: 10-14 u/s against a 5 u/s gait). Take the foot
         // where it actually landed instead, as long as it is still the same step.
-        leg.plant = landed_plant(leg, settings, direction);
+        leg.plant = landed_plant(leg, settings, direction, grip);
     } else if !stance && leg.stance {
         // The stance just lifted: the next plant is ahead of where the hip is now.
         leg.from = leg.plant;
@@ -1202,11 +1225,7 @@ fn drive(
         };
         let reach = leg.ik.l1 + leg.ik.l2;
         // A step is sized by the leg, so the huge and the small rigs plant comparably far out.
-        let scale = if reach > 1.0 {
-            (reach / REFERENCE_REACH).clamp(0.5, 3.0)
-        } else {
-            1.0
-        };
+        let scale = leg_scale(reach);
         // The plant must be aimed past the hip's *current* place: a swing takes `1 - duty` of the
         // cycle and the hull moves one stride per cycle, so by the time the foot lands the hip has
         // carried it that much further. Without this the foot lands at (or behind) the hip, the leg
@@ -1231,8 +1250,8 @@ fn drive(
     let live_ground = live_foot.map_or(f32::NAN, |foot| gait::ground_under(foot.x));
     // The foot is on the ground this frame: what the holds need, and what decides whether a stance may
     // push at all (see `pushing` below).
-    let in_contact = live_ground.is_finite()
-        && live_ground - live_foot.map_or(f32::NAN, |foot| foot.y) <= settings.stance_grip_gap;
+    let in_contact =
+        live_ground.is_finite() && live_ground - live_foot.map_or(f32::NAN, |foot| foot.y) <= grip;
 
     // A stance's anchor follows the foot: a foot that has drifted behind its plant while still
     // bearing the hull is re-anchored where it stands, a plant the live hip has stretched the leg onto
@@ -1250,7 +1269,7 @@ fn drive(
         // `passive (plant out of reach)` for the whole stance with its foot 1.6 above the bricks).
         let standable =
             live_foot.filter(|foot| gait::distance(hip_now, *foot) <= REACH_MARGIN * reach_now);
-        let repair = drifted_plant(leg.plant, standable, live_ground, settings.foot_capture)
+        let repair = drifted_plant(leg.plant, standable, live_ground, capture)
             .map(|moved| (moved, "re-anchored at its foot (it drifted off the plant)"))
             .or_else(|| {
                 kept_plant(hip_now, leg.plant, reach_now, |at| gait::ground_under(at)).map(|kept| {
@@ -1261,7 +1280,7 @@ fn drive(
                 })
             })
             .or_else(|| {
-                grounded_plant(leg.plant, ground, settings.foot_capture).map(|down| {
+                grounded_plant(leg.plant, ground, capture).map(|down| {
                     (
                         down,
                         "put back on the ground (its footing is a step's edge)",
@@ -1291,8 +1310,7 @@ fn drive(
     // leg's `l1 + l2` (the hull rose after the plant was taken), a stance command would only
     // straighten the leg against nothing and throw the hull, so such a leg is left hanging.
     let plant_ground = gait::ground_under(leg.plant.x);
-    let on_terrain =
-        plant_ground.is_finite() && plant_ground - leg.plant.y <= settings.stance_grip_gap;
+    let on_terrain = plant_ground.is_finite() && plant_ground - leg.plant.y <= grip;
     let hip_now = gait::hip_point(leg.assembly).unwrap_or(leg.plant);
     let reach_now = leg.ik.l1 + leg.ik.l2;
     let in_reach = reach_now > 0.0 && gait::distance(hip_now, leg.plant) <= reach_now;
@@ -1338,7 +1356,7 @@ fn drive(
             //   with no pin, no stroke and no hold at all: 2026-12-08, `clr 0.1` with `hold +0.0` and
             //   `err` 7, and the hull rode 10 units up out of its stance until every leg was out of
             //   reach. The anchor itself is re-taken at the foot by `drifted_plant`.
-            let on_anchor = leg.gap <= settings.stance_grip_gap;
+            let on_anchor = leg.gap <= grip;
             let reach = leg.ik.l1 + leg.ik.l2;
             let scale = if reach > 1.0 {
                 (reach / REFERENCE_REACH).clamp(0.5, 3.0)
@@ -1363,7 +1381,7 @@ fn drive(
             // The holds only work through a foot that is **on** the ground. A wish above or below the
             // plant is a length command: with the foot in the air it only folds or straightens the leg
             // (lifting the foot away from its plant) instead of moving the hull, and the arming frame
-            // has every foot a few units up while it settles — 2026-12-08, first battle: the holds
+            // has every foot a few units up while it settles Р Р†Р вЂљРІР‚Сњ 2026-12-08, first battle: the holds
             // "corrected" a level hull, all four feet ended 1-5 units up, the hull rose 10.7 and
             // rolled -35 degrees in 1.5 s.
             let correction = if in_contact && advance > 0.0 {
@@ -1409,7 +1427,7 @@ fn drive(
         let u = swing_progress(phase, duty);
         let eased = smooth((u / SWING_ARRIVE).clamp(0.0, 1.0));
         let mut point = gait::lerp(leg.from, leg.to, eased);
-        point.y -= settings.lift * (PI * eased).sin();
+        point.y -= swing_lift * (PI * eased).sin();
         point
     };
 
@@ -1584,16 +1602,15 @@ fn drive(
     // heightmap under it, which is the leg-contact clamp From the Depths uses.
     let gap = gait::distance(report.foot, leg.plant);
     // A locked leg is held by its limits; pinning its foot as well would only fight them.
-    let plant_grip =
-        stance && !passive && !idle && settings.stance_grip && gap <= settings.stance_grip_gap;
+    let plant_grip = stance && !passive && !idle && settings.stance_grip && gap <= grip;
     let ground_here = gait::ground_under(report.foot.x);
     let clearance = ground_here - report.foot.y;
     let capture = stance
         && !passive
         && !idle
-        && settings.foot_capture > 0.0
+        && capture > 0.0
         && clearance.is_finite()
-        && clearance <= settings.foot_capture;
+        && clearance <= capture;
     if plant_grip {
         if settings.stance_pin {
             gait::pin_foot(leg.assembly.calf, leg.ik.foot_shift, leg.plant);
@@ -1782,7 +1799,7 @@ fn take_models(walk: &mut Walk) -> bool {
         leg.rest_a2 = leg.last_a2;
         leg.knee_in = knee_inward(ik, hip, leg.rest_a1, leg.rest_a2);
         // Give the knee its own range instead of none: it may fold far (the swing and the stance fold
-        // it) but only 70 degrees towards straight — the deployed pose is the L, so straight is 90
+        // it) but only 70 degrees towards straight Р Р†Р вЂљРІР‚Сњ the deployed pose is the L, so straight is 90
         // degrees away and the joint stops 20 short of it. Without this a pinned foot that the hull has
         // moved away from forces the leg past straight and the knee inverts (2026-12-08: -133 degrees
         // from arming, i.e. 43 past straight, and the leg snapped).

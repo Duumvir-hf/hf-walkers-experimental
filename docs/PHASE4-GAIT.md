@@ -2060,6 +2060,31 @@ effects it is meant to give (less rear-up, more stride room) are what to judge.
 
 143 tests, DLL `204841BA...FDEC11A` (613 376 B).
 
+### The big-leg rig walked in half-size clothing (2026-12-08, 12:51 log)
+
+`Highfleetcracked_2026-12-08_12-51-27.log`, ship `walkersmall2biglegs`. User: *"huge legs are completely
+fucked"*, then *"i held D, the ship almost instantly tilted and put the front legs out of reach"*.
+
+The rig's legs are `thigh 23.4 + calf 24.1` = **reach 47.5**, so `scale = 47.5 / 24 = 1.98`. `stride`,
+`stance_pull` and `stance_lift` were already multiplied by that; **`lift`, `stance_grip_gap` and
+`foot_capture` were not**, so on this rig:
+
+* the swing lift was 8 units for a 37-unit stride (17 % of the leg, against 33 % on the reference rig);
+* the contact band was 2.0 units = **0.04 of the leg** (0.08 on the reference), and the plant snap 3.5 =
+  0.07 (0.15). The holds and the stroke are gated on that band, so on this rig they almost never engaged:
+  no height or pitch authority, the hull tilted, and the front plants left the legs' reach - which is
+  exactly what the user saw, in about one step;
+* the log shows the consequences: `front-left plant re-anchored at its foot, 18.8 units`, then
+  `standing down: the hull climbed out of its legs' reach` after six seconds, then an arming at
+  `hip 52.7 above the ground` (`-> s`, no standable plant at all) and the clamp lowering 8.0 units.
+
+Fix: `leg_scale(reach)` (`reach / REFERENCE_REACH`, clamped 0.5-3.0, exactly the factor `stride` already
+used) is now applied to `stance_grip_gap`, `foot_capture` and `lift` too, at every use in `drive`, in
+`landed_plant`, and in the walk-ready latch. The reference rig is unchanged (scale 1.0); the big rig gets a
+4.0-unit contact band, a 6.9-unit plant snap and a 15.8-unit swing lift.
+
+143 tests, DLL `C2AE1A39...52D35B` (613 888 B).
+
 ## Damage and failure
 Legs are ordinary damageable parts.
 A destroyed thigh/calf breaks its chain; the controller drops that chain and keeps the rest walking,
