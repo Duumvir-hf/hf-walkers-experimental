@@ -120,6 +120,10 @@ struct Leg {
     short_logged: bool,
     /// A plant that the hull stretched out of reach was re-planned (reported once per run).
     replant_logged: bool,
+    /// The rest pose the wish is creeping toward, in joint angles, while the foot is in the air.
+    rest_from: (f32, f32),
+    /// The rest pose has started (its first frame takes the live pose as its starting point).
+    rest_active: bool,
 }
 
 /// The walker's current trot.
@@ -630,14 +634,14 @@ const PLANT_NEAREST: f32 = 0.25;
 
 /// How far either side of a foot the terrain is sampled for its normal, in game units.
 const REST_PROBE: f32 = 2.0;
-/// How fast a leg may swing into its rest pose, in rad/s.
+/// How fast a leg's rest **wish** may creep toward the pose, in rad/s.
 ///
-/// A leg whose foot is in the air has no target worth reaching, so it is given a *pose* instead: the
-/// calf along the ground's normal and the thigh square to it. It is a cosmetic recovery from a leg that
-/// has lost its plant, so it is slow and weak - the hull only feels a fraction of the reaction.
+/// The wish is slewed, not the motor: a leg told to jump its aim 90 degrees in one frame pushes with
+/// everything it has for as long as the error lasts, and that reaction is what lifted the hull in the
+/// 03:43 log. Creeping the wish keeps the servo's error at a frame's worth, so the pose arrives slowly
+/// and the hull barely feels it. The thigh's wish is derived from the calf's, so the knee stays square
+/// on the way in instead of the calf arriving first and leaving the leg stretched.
 const REST_SPEED: f32 = 0.6;
-/// How much of the leg's torque the rest pose may use.
-const REST_TORQUE_SHARE: f32 = 0.25;
 
 /// The direction the calf hangs at on the ground under `x`: down along the terrain's own normal.
 ///
@@ -670,6 +674,11 @@ fn rest_aim(ik: Ik, thigh_world: f32, normal: f32) -> (f32, f32) {
     };
 
     (normal + side - ik.theta0, normal - ik.phi0)
+}
+
+/// Moves `current` toward `want` by at most `step`, the short way round.
+fn slew(current: f32, want: f32, step: f32) -> f32 {
+    current + gait::wrap_angle(want - current).clamp(-step, step)
 }
 
 /// The plant for a step toward `x`: the farthest point of the step the leg can stand on.
@@ -1265,6 +1274,23 @@ fn drive(
     } else {
         None
     };
+    // Slew the *wish*: the first frame of a rest pose starts from where the leg is, and it creeps from
+    // there, so the thigh follows the calf in instead of snapping square while the calf is still out.
+    let slew_step = REST_SPEED * dt.max(0.0);
+    let rest = rest.map(|want| {
+        if !leg.rest_active {
+            leg.rest_from = (pose.a1, pose.a2);
+            leg.rest_active = true;
+        }
+
+        leg.rest_from.0 = slew(leg.rest_from.0, want.0, slew_step);
+        leg.rest_from.1 = slew(leg.rest_from.1, want.1, slew_step);
+        leg.rest_from
+    });
+    if rest.is_none() {
+        leg.rest_active = false;
+    }
+
     let (a1, a2) = rest.map_or(aim, |pose| pose);
     let resting = rest.is_some();
     report.rest = resting;
@@ -1317,10 +1343,10 @@ fn drive(
     let pushing =
         stance && !in_contact && !resting && target.y > live_foot.map_or(f32::NAN, |foot| foot.y);
     if resting {
-        // Slow and weak: the pose is a cosmetic recovery, and the hull only feels a quarter of it.
-        let gentle = torque * REST_TORQUE_SHARE;
-        gait::drive_joint(leg.assembly.hip, hip_rate, gentle, REST_SPEED);
-        gait::drive_joint(leg.assembly.knee, knee_rate, gentle, REST_SPEED);
+        // The wish creeps (see `REST_SPEED`), so the servo's error is a frame's worth and the motor
+        // never has to shove the hull: no torque share, no special speed.
+        gait::drive_joint(leg.assembly.hip, hip_rate, torque, settings.servo_speed);
+        gait::drive_joint(leg.assembly.knee, knee_rate, torque, settings.servo_speed);
     } else if passive || pushing {
         // A stance with no terrain under its plant has nothing to push against; driving it toward
         // the plant only torques the hull around (the 16:44 log lifted it 12 units). Let it hang.
@@ -1482,6 +1508,8 @@ fn arm(creature: usize, settings: &config::Gait) -> Option<Walk> {
             slide: 0.0,
             short_logged: false,
             replant_logged: false,
+            rest_from: (0.0, 0.0),
+            rest_active: false,
         })
         .collect();
 
@@ -2427,6 +2455,18 @@ fn the_rest_pose_stands_the_calf_on_the_ground_normal_with_a_square_knee() {
     // A slope tips the calf with it: the rest pose follows the ground's normal, not the world.
     let (_, knee) = rest_aim(ik, 0.0, FRAC_PI_2 + 0.2);
     assert!((knee - FRAC_PI_2 - 0.2).abs() < 1e-5, "{knee}");
+}
+
+#[test]
+fn the_rest_wish_creeps_instead_of_jumping() {
+    // Half a second at 0.6 rad/s moves the wish 0.3 rad, never more, however far it has to go.
+    let step = REST_SPEED * 0.5;
+    assert!((slew(0.0, 1.2, step) - 0.3).abs() < 1e-5);
+    assert!((slew(0.0, -1.2, step) + 0.3).abs() < 1e-5);
+
+    // Close enough is exactly a step, and it wraps the short way round (-3 is 0.28 past 3, not 6 back).
+    assert!((slew(1.0, 1.1, step) - 1.1).abs() < 1e-5);
+    assert!((slew(3.0, -3.0, 0.5) - (3.0 + gait::wrap_angle(-6.0))).abs() < 1e-5);
 }
 
 #[test]
