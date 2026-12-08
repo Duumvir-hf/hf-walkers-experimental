@@ -1836,6 +1836,47 @@ whole walk. A `rise` above 3 with the holds still at `hold +0` on the high legs 
 job, not a fault. If the hull now walks *nose up while pinned high* (the couple half missing), the next
 lever is the climb itself, not the ceiling.
 
+### The hull rides sunk, and the cone is what stops the legs (2026-12-08, 06:11 log)
+
+`Highfleetcracked_2026-12-08_06-11-55.log`, the `max_rise` build, 389 walk frames, 23 s backwards then
+25 s forwards on **upward-sloping ground** (the front plants armed 10.6 units above the back ones, and the
+terrain ahead of a front hip rose 7.6 units over 13). User: *"the hull gets rotated, but not to a fatal
+degree. When I was holding D, the front legs were barely moving... the trailing legs' wish position
+should be further back, right now it's too far forward, and thus it makes them constantly bent under the
+ship. My recommendation: when a hull is rotated clockwise, order the back legs' thighs to angle
+downwards."*
+
+What the log says, in the order that matters:
+
+* **`rise` is negative for the whole run**: -1.0 down to **-7.6**, never positive. The hull is **sunk**
+  the entire session, so the `max_rise` ceiling never fired and neither did the reach backstop (0
+  stand-downs). The front hips armed only **12.9 units above the ground on a 24.1-unit leg** (0.53 of
+  reach) because the hull arms level, `spawn_clearance` above the terrain under its *centre*, and the
+  ground then rises under the front.
+* **The cones clip nearly half the pose requests**: 740 thigh leg-frames and 223 calf leg-frames of 1556,
+  worst calf request **134 degrees** outside the limit (`calf +159->+45`). A hip 4-13 units above the
+  ground can only be stood on by a folded leg, and `thigh_cone 45` / `calf_in 45` refuse that pose, so the
+  servo cannot track: `err` up to 16.8 with the foot dragging.
+* Stance extension separates the pairs: during D the back pair sits at `reach` 0.82 and the front pair at
+  **0.62 (min 0.49)** - the "bent under the ship" the user sees. The plants do collapse: the front pair's
+  plant sits 5.2 units *behind* the hip in the travel direction on average, against **+5.2 ahead** in the
+  04:48 walk, because a short landing is taken as the plant (`landed 9.1 short`, `landed 8.1 short` on the
+  first two front swings) and every later step starts from the fold.
+* **The tilt is a symptom, not a control fault.** At 23.9 s `pitch +5.9` (the `+x` end down) and the holds
+  were already commanding the correction the user asks for: front legs `hold -2.5..-6.8` (wish below the
+  plant = lengthen = push the front end up), back legs `hold +1.7..+5.6` (above the plant = shorten = pull
+  the back end down). That couple turns the hull *against* `+5.9`. It cannot be delivered because the legs
+  it must go through are cone-clipped. Note the sign: "order the back thighs down" would lift the back end
+  in the game's convention, i.e. it is the opposite half of the same couple.
+* Speed: 2.3 u/s backwards, **1.1 u/s forwards** (uphill, sunken), against the 5 asked.
+
+Next test, **config only** (no rebuild): the installed play config got `spawn_clearance` **5.0 -> 11.0**,
+so the front hips arm at ~18.9 instead of 12.9 (0.78 of reach) and the whole run sits ~6 units higher in
+its legs' range. Look for: `rise` starting near 0 and going *both* ways instead of pinned negative; the
+front pair's stance `reach` above ~0.7; the calf clip count falling; and D being as fast as A. If it
+works, the real fix is a code rule (arm relative to the highest ground under the feet, or choose plants
+inside the cone rather than only inside the reach), not a bigger number.
+
 ## Damage and failure
 Legs are ordinary damageable parts.
 A destroyed thigh/calf breaks its chain; the controller drops that chain and keeps the rest walking,
