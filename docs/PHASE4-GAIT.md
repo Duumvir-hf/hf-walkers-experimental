@@ -1664,7 +1664,25 @@ Trap paid for in this build: `ground_normal_angle` and the old `rest_aim` read t
 unit test calling them took the test process down with `STATUS_ACCESS_VIOLATION`. The normal is now
 computed by the caller and `rest_aim` takes it as an argument - keep engine reads out of pure functions.
 
-### The thigh cone is 45 degrees now, and that may also be the slow walk (2026-12-08, later still)
+### The rest pose stopped the walk (2026-12-08, 04:31 log)
+
+`Highfleetcracked_2026-12-08_04-31-50.log`, build `5859c54` + the 45-degree thigh cone. User: *"the
+walker now plainly doesn't move. the leading leg, although it extends to be almost straight, doesn't
+clamp properly when it IS straight (making the straightening useless)."*
+
+Measured 0.33 u/s (7.7 units in 23 s). The back pair read
+`stance ... clr 2.6 .. 3.0 ... reach 0.79 hold +0.0 REST`: feet ~2.7 above the bricks, the **rest pose**
+on, no pin, no stroke, no hold. The rest pose was gated on `stance && !in_contact`, and `in_contact` is
+`clearance <= stance_grip_gap` (**2.0**) - a servo lagging 2-3 units is normal, so those legs were handed
+the **compact** pose, which folds them up and keeps them off the ground for good: they could never
+re-plant, so the hull had no drive and no holds.
+
+Fix: `rest = stance && passive`. `passive` already means the plant is off the terrain or out of reach, i.e.
+the only legs that genuinely cannot carry the hull. 138 tests.
+
+Lesson for the traps list: **a gate on "in contact" is not a gate on "cannot stand"** - feet hover in and
+out of that band every other frame.
+
 
 User: a back leg got stuck with *"its thigh … stuck at 90deg, facing downwards"* when switching D -> A,
 and the trailing leg's thigh *"angled downwards way too much"* (possibly the cause of the slow walk, or a
