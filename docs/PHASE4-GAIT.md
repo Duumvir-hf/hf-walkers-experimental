@@ -1877,6 +1877,36 @@ front pair's stance `reach` above ~0.7; the calf clip count falling; and D being
 works, the real fix is a code rule (arm relative to the highest ground under the feet, or choose plants
 inside the cone rather than only inside the reach), not a bigger number.
 
+### The plant has to leave the leg extended (2026-12-08, after the 06:11 log)
+
+User, correcting my reading of *"the trailing wish should be further back"*: *"i meant that trailing wish
+should be further away from the ship, not closer."* So the measure is the **hip-to-plant distance**, not
+which side of the hip the plant is on - and the log backs that reading: the folded band is where the legs
+stop working.
+
+`PLANT_MIN_EXTENSION` = 0.70 of the leg, and it now applies on both paths that produce a plant:
+
+* **A fold guard on landings** (`landing_extends`): a foot that comes down closer to the hip than that is
+  not a step and the planned plant is kept instead. In the 06:11 log the first two front swings landed
+  9.1 and 8.1 short, one landing sat 5.2 units from the hip (0.21 of a 24.1-unit leg), and that pair then
+  held `reach` 0.62 for the whole walk with the calf clipped 134 degrees - the "constantly bent under the
+  ship" pose. Same fallback the code already used for a landing further than a stride away.
+* **A fold guard on planning** (`plant_toward`): of the points the leg can stand on, the farthest one
+  that also leaves it extended wins; only when the whole step is folded is the farthest point taken, so a
+  leg on broken ground still gets a plant instead of none. This matters because on a shelf or a rising
+  step the far end of the step can be the folded end, which is why "farthest point of the step" and
+  "farthest point the leg can work at" are not the same point.
+
+142 tests, DLL `D889D1F4...E7C9222` (610 304 B). Shipped with `spawn_clearance 11.0` in the installed
+config (the previous entry's other change, unplayed): together they are one hypothesis - the legs must be
+given a pose they can hold, from the arming height down to the plant.
+
+Watch in the next log: the front pair's stance `reach` should sit above ~0.7 (it was 0.49-0.62), the calf
+clips should mostly disappear (223 leg-frames, worst 134 degrees), and D should approach A's speed. The
+new risk is the one the `landed_plant` comment has always named: keeping a plan the foot missed means the
+pin pulls the hull toward it, so if the hull gets **yanked forward on a short landing**, the fold guard is
+the culprit and the fix is to shorten the plan instead of keeping it.
+
 ## Damage and failure
 Legs are ordinary damageable parts.
 A destroyed thigh/calf breaks its chain; the controller drops that chain and keeps the rest walking,

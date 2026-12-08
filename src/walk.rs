@@ -696,6 +696,20 @@ fn slew(current: f32, want: f32, step: f32) -> f32 {
     current + gait::wrap_angle(want - current).clamp(-step, step)
 }
 
+/// The nearest fraction of the leg's reach a **plant** may sit at, measured from the hip.
+///
+/// A plant close to the hip is a folded leg, and a folded leg cannot carry anything: the knee has to
+/// fold past the cones, the servo clamps the aim, the foot never reaches its plant and the stance drags.
+/// 2026-12-08, the tilted spawn: the front hips stood 4 to 13 units over a 24.1-unit leg, their plants
+/// sat 5.2 units behind the hip, `reach` was 0.49 to 0.62, and the calf request came in 134 degrees
+/// outside the limit - the legs the user describes as *"constantly bent under the ship"*, with the
+/// front pair barely moving while the hull held its tilt.
+///
+/// This is a floor on the **distance**, not on the step: on rising ground the far end of a step is the
+/// folded end, so "the farthest point of the step" and "the farthest point the leg can work at" are not
+/// the same point.
+const PLANT_MIN_EXTENSION: f32 = 0.70;
+
 /// The plant for a step toward `x`: the farthest point of the step the leg can stand on.
 ///
 /// Two things make a stretch of ground unplantable, and both were left in the 02:43 log:
@@ -709,14 +723,18 @@ fn slew(current: f32, want: f32, step: f32) -> f32 {
 ///
 /// So the step is walked from near to far, every sample is read at its own x and checked against the
 /// reach, and the first point that cannot be stood on ends the step: a foot never skips ground it
-/// cannot stand on.
+/// cannot stand on. Of the points that can be stood on, the farthest one that also leaves the leg
+/// **extended** ([`PLANT_MIN_EXTENSION`]) wins; only when the whole step is folded is the farthest
+/// point taken, so a leg on broken ground still gets a plant instead of none.
 fn plant_toward<F>(hip: Vec2, x: f32, reach: f32, mut ground_at: F) -> Option<Vec2>
 where
     F: FnMut(f32) -> f32,
 {
     let max = PLANT_MARGIN * reach;
+    let floor = PLANT_MIN_EXTENSION * reach;
     let step = x - hip.x;
     let mut best: Option<Vec2> = None;
+    let mut extended: Option<Vec2> = None;
 
     for attempt in 0..PLANT_TRIES {
         let u = PLANT_NEAREST + (1.0 - PLANT_NEAREST) * attempt as f32 / (PLANT_TRIES - 1) as f32;
@@ -725,7 +743,7 @@ where
 
         // No walkable sample here (no brick under it, or a value above the hip): the step ends here.
         if !ground.is_finite() || ground < hip.y {
-            return best;
+            return extended.or(best);
         }
 
         let drop = ground - hip.y;
@@ -735,13 +753,17 @@ where
             0.0
         };
         if drop >= max || (at - hip.x).abs() > room {
-            return best;
+            return extended.or(best);
         }
 
-        best = Some(Vec2 { x: at, y: ground });
+        let point = Vec2 { x: at, y: ground };
+        if gait::distance(hip, point) >= floor {
+            extended = Some(point);
+        }
+        best = Some(point);
     }
 
-    best
+    extended.or(best)
 }
 
 /// The plant a stance keeps this frame, or `None` when it is still inside the leg's reach.
@@ -878,6 +900,15 @@ fn stance_correction(
     }
 }
 
+/// Whether a foot has landed far enough from the hip to carry the hull.
+///
+/// The counterpart of [`PLANT_MIN_EXTENSION`] for a landing: a foot that came down folded under the
+/// hip is not a step, and taking it as the plant keeps the leg in the band the cones forbid, so every
+/// later step starts from the fold.
+fn landing_extends(hip: Vec2, foot: Vec2, reach: f32) -> bool {
+    reach <= 0.0 || gait::distance(hip, foot) >= PLANT_MIN_EXTENSION * reach
+}
+
 /// Where a stance that has just begun must hold its foot.
 ///
 /// The servo can lag the swing's fast half, so the foot often lands short of the planned point.
@@ -899,6 +930,17 @@ fn landed_plant(leg: &mut Leg, settings: &config::Gait) -> Vec2 {
 
     let shortfall = gait::distance(foot, leg.to);
     if shortfall > settings.stride.abs().max(1.0) {
+        return leg.to;
+    }
+
+    // A foot that landed folded under the hip is not a step: taking it as the plant keeps the leg in
+    // the band the cones forbid, and every later step then starts from the fold. 2026-12-08, the
+    // tilted spawn: the first two front swings landed 9.1 and 8.1 short, their plants ended up 5.2
+    // units behind the hip, and that pair held `reach` 0.62 with the calf clipped for the whole walk -
+    // the "constantly bent under the ship" the user sees. The planned plant is the extended one, so
+    // it wins.
+    let hip = gait::hip_point(leg.assembly).unwrap_or(foot);
+    if !landing_extends(hip, foot, leg.ik.l1 + leg.ik.l2) {
         return leg.to;
     }
 
@@ -2464,6 +2506,37 @@ fn a_step_down_the_leg_cannot_span_is_planted_before_the_drop() {
     assert_eq!(
         plant_toward(Vec2::default(), 16.0, reach, |_| f32::NAN),
         None
+    );
+}
+
+#[test]
+fn a_folded_landing_is_not_a_step() {
+    // The 2026-12-08 tilted-spawn numbers: a 24.1-unit leg whose foot came down 5.2 units from the hip
+    // (reach 0.21) is folded past the cones and must not become the plant; a foot 20 units away
+    // (reach 0.83) is a step and is kept.
+    let reach = 24.1;
+    let hip = Vec2::default();
+    assert!(!landing_extends(hip, Vec2 { x: -3.8, y: 3.6 }, reach));
+    assert!(!landing_extends(hip, Vec2 { x: 13.2, y: 4.4 }, reach));
+    assert!(landing_extends(hip, Vec2 { x: 13.2, y: 15.0 }, reach));
+    // A leg with no length cannot judge, and must not block its own stance.
+    assert!(landing_extends(hip, hip, 0.0));
+}
+
+#[test]
+fn a_rising_step_is_planted_where_the_leg_can_work() {
+    // Ground that steps up to a shelf only 8 units below the hip: planting on the shelf folds the leg
+    // to 0.5 of its reach, which is the "constantly bent under the ship" pose. The farthest point the
+    // leg can still work at is on the lower brick.
+    let reach = 24.0;
+    let ledge = |x: f32| if x < 8.0 { 20.0 } else { 8.0 };
+    let hip = Vec2::default();
+    let plant = plant_toward(hip, 12.0, reach, ledge).expect("planted");
+
+    assert!(plant.x < 8.0, "picked the folded shelf: {plant:?}");
+    assert!(
+        gait::distance(hip, plant) >= PLANT_MIN_EXTENSION * reach,
+        "{plant:?} is folded"
     );
 }
 
