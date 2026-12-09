@@ -2593,6 +2593,46 @@ constant, `aim` constant, `j1`/`j2` creeping instead of alternating; (3) `jerk` 
 `blackout`. If the screen still darkens with `gj` ~20, the blackout is not this mod's hull motion and the
 numbers above say where to look next.
 
+### The root cause of the shake is the actuator, and it is now replaceable (2026-12-09)
+
+Everything this stage has fought - the shaking, the blackout, the foot that loses 19 % of the stroke, the
+speed that plateaus at a third of what the config asks - comes from one design decision, and the notes
+have said it for weeks without acting on it: *"the pin is the actuator"*. `pin_foot` teleports a planted
+calf onto its plant every frame and `hold_body` zeroes that calf's whole velocity, so **the ground force
+enters the ship as a per-frame position discontinuity** that box2d's position correction has to absorb.
+It is a teleport pretending to be a foothold, and the only reason it exists is that the joint motors,
+as tuned then, could not carry the hull on their own.
+
+`gait.stance_hold: "foot"` makes the leg do what a leg does:
+
+* no body writes at all - `pin_foot` and `hold_body` are not called, and `stance_pin`/`stance_freeze`
+  are ignored in this mode (`written` in `drive`, `settings.stance_hold == StanceHold::Pin`);
+* the two joint motors get **the rates that keep the foot's world point still** (`foot_hold_rates`):
+  the foot point is `hip + l1 dir(a1 + theta0) + l2 dir(a2 + phi0)`, so its velocity is `J (ȧ1, ȧ2)` at
+  the measured world angles; asking for zero against the hip's own velocity - the hull's translation
+  plus its rotation about the hull's centre - inverts that 2x2 and subtracts the hull's angular rate
+  back out (`ȧ1 = ω + q̇1`, `ȧ2 = ω + q̇1 + q̇2`). The rates are **added** to the servo's, so the leg still
+  follows its wish and the stroke still moves the hull.
+
+Why this is the root and not a tweak: the foot becomes a real pivot whose reaction goes through the
+motor impulse, i.e. through the solver, at a bounded magnitude per step. A motor that runs out of torque
+lets the foot **slip** - a physical, visible failure - instead of the hull being yanked by a teleport. It
+also removes the frame-delay in the loop that made everything oscillate: there is no correction that is
+one frame stale any more, because nothing is being corrected.
+
+What to watch, in this order, on `stance_hold: "foot"`:
+
+1. Does it still walk at all? Expect it to be **softer and possibly slower** - the motors may saturate.
+   `foot ... v` should stay near zero through a stance; a large `v` with `moved` not advancing means the
+   motors cannot hold and `torque_scale` is the lever to raise (it was never tested against a *real*
+   hold: the 12/4 experiment ran with the pin on).
+2. `jerk`/`gj` and `blackout`: the sawtooth should be gone. `jerk` near zero while `blackout` still
+   fills would finally prove the overlay is not reading this hull at all.
+3. `rise`/`pitch` during a stance: with the pin gone the holds are the only thing loading the legs, and
+   their gains may need retuning.
+
+If it degrades instead, `"pin"` is the old build's exact behaviour and nothing is lost.
+
 ## Damage and failure
 Legs are ordinary damageable parts.
 A destroyed thigh/calf breaks its chain; the controller drops that chain and keeps the rest walking,

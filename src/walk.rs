@@ -70,6 +70,12 @@ const HOLD_OFFSET_LIMIT: f32 = 0.15;
 /// passes a real step's rate (a second-scale motion) and kills the ~50 Hz noise; it is the difference
 /// between a rate and its own quantisation.
 const RATE_SMOOTHING_SECONDS: f32 = 0.1;
+/// How far from singular the foot-hold Jacobian may get, as a determinant of the leg's two links.
+///
+/// `det = -l1 l2 sin(a2 + phi0 - a1 - theta0)`, i.e. it vanishes when the leg lies along one line. There
+/// is then no joint rate that moves the foot along that line, so the hold asks for nothing that frame
+/// rather than for a huge one.
+const FOOT_HOLD_SINGULAR: f32 = 1e-3;
 /// The fraction of a swing at which the foot reaches its plant; the rest is the settle that lets the
 /// servo extend into it (see `drive`).
 const SWING_ARRIVE: f32 = 0.8;
@@ -501,6 +507,9 @@ pub(crate) fn tick(config: &'static config::Config, dt: f32) {
         // y points down, so a hull sinking has a positive `vy` and a negative rate of rise.
         rise_rate: walk.smooth_rise_rate,
         hull_x: hull.map_or(walk.hull_start.x, |point| point.x),
+        hull_y: hull.map_or(walk.hull_start.y, |point| point.y),
+        hull_velocity: velocity,
+        hull_omega: hull_rate_raw,
         half_couple: false,
     };
     // The stroke only runs while the cycle does: a trot that stands still must not drive the hull.
@@ -1420,6 +1429,11 @@ struct Balance {
     rise_rate: f32,
     /// The hull's own x, so a leg knows which end of the body it stands on.
     hull_x: f32,
+    /// The hull's own y and its centre point for the rotation arm, plus its measured velocity and
+    /// angular rate: the `foot` stance hold turns those into the joint rates that keep a foot still.
+    hull_y: f32,
+    hull_velocity: Vec2,
+    hull_omega: f32,
     /// Only one end of the hull has a foot on the ground, so the pitch term is not a couple at all:
     /// it is a single force that *lifts* that end. See `stance_correction`.
     half_couple: bool,
@@ -1487,6 +1501,54 @@ fn stance_correction(
     height + couple
 }
 
+/// The two **joint** rates that keep a planted foot's world point still while the hull moves under it.
+///
+/// This is the physics the teleport pin was standing in for. The foot point is
+/// `hip + l1 dir(a1 + theta0) + l2 dir(a2 + phi0)` with `a1`/`a2` the thigh's and calf's own b2 world
+/// angles, so its world velocity is `J (ȧ1, ȧ2)`; asking for zero against the hip's own velocity - the
+/// hull's translation plus its rotation about the hull's centre - gives the world rates the foot needs.
+/// The motors take **joint** rates, and the two joints are a serial chain, so `ȧ1 = ω + q̇1` and
+/// `ȧ2 = ω + q̇1 + q̇2`. Nothing here writes a body: a motor that runs out of torque simply lets the foot
+/// slip, instead of the hull being jerked by a position correction.
+fn foot_hold_rates(
+    ik: gait::Ik,
+    hip: Vec2,
+    a1: f32,
+    a2: f32,
+    balance: Balance,
+) -> Option<(f32, f32)> {
+    // The hip's own world velocity: the hull's translation plus its rotation about the hull's centre.
+    let arm = Vec2 {
+        x: hip.x - balance.hull_x,
+        y: hip.y - balance.hull_y,
+    };
+    let hip_velocity = Vec2 {
+        x: balance.hull_velocity.x - balance.hull_omega * arm.y,
+        y: balance.hull_velocity.y + balance.hull_omega * arm.x,
+    };
+
+    let thigh = a1 + ik.theta0;
+    let calf = a2 + ik.phi0;
+    let (sin1, cos1) = thigh.sin_cos();
+    let (sin2, cos2) = calf.sin_cos();
+    let (x11, x12) = (-ik.l1 * sin1, -ik.l2 * sin2);
+    let (x21, x22) = (ik.l1 * cos1, ik.l2 * cos2);
+    let det = x11 * x22 - x12 * x21;
+    // A leg stretched out cannot absorb motion along its own length: no joint rate moves the foot that
+    // way, so there is no rate to ask for (`REACH_MARGIN`/`KNEE_EXTEND` keep the IK off this line).
+    if det.abs() < FOOT_HOLD_SINGULAR {
+        return None;
+    }
+
+    let (want_x, want_y) = (-hip_velocity.x, -hip_velocity.y);
+    let world1 = (want_x * x22 - x12 * want_y) / det;
+    let world2 = (x11 * want_y - want_x * x21) / det;
+
+    let hip_joint = world1 - balance.hull_omega;
+    let knee_joint = world2 - world1;
+    (hip_joint.is_finite() && knee_joint.is_finite()).then_some((hip_joint, knee_joint))
+}
+
 /// Whether a foot that has landed is far enough from the hip to carry the hull.
 ///
 /// The counterpart of [`PLANT_MIN_EXTENSION`] for a landing: a foot that came down folded under the
@@ -1495,7 +1557,6 @@ fn stance_correction(
 fn landing_extends(hip: Vec2, foot: Vec2, reach: f32) -> bool {
     reach <= 0.0 || gait::distance(hip, foot) >= PLANT_MIN_EXTENSION * reach
 }
-
 /// Whether a landing sits **ahead** of its hip in the direction the hull is walking.
 ///
 /// A stance only ever slides its wish further back, so a plant that lands behind the hip has no stroke
@@ -2087,8 +2148,25 @@ fn drive(
         leg.support = 1.0;
     }
     let hip_torque = torque * leg.support;
-    let hip_rate = settings.servo_gain * thigh - settings.servo_damping * omega1;
-    let knee_rate = settings.servo_gain * calf - settings.servo_damping * (omega2 - omega1);
+    let mut hip_rate = settings.servo_gain * thigh - settings.servo_damping * omega1;
+    let mut knee_rate = settings.servo_gain * calf - settings.servo_damping * (omega2 - omega1);
+    // `foot` mode: a planted leg holds its foot with motor force instead of a body write. The rates are
+    // **added** to the PD's, so the leg still follows its wish and the stroke still moves the hull; what
+    // they add is the drive that cancels the hull's own motion at the foot (see `foot_hold_rates`).
+    if settings.stance_hold == config::StanceHold::Foot
+        && stance
+        && !passive
+        && !idle
+        && !resting
+        && in_contact
+    {
+        if let Some((hold_hip, hold_knee)) =
+            foot_hold_rates(leg.ik, pose.hip, pose.a1, pose.a2, balance)
+        {
+            hip_rate += hold_hip;
+            knee_rate += hold_knee;
+        }
+    }
     if resting {
         // The wish creeps (see `REST_SPEED`), so the servo's error is a frame's worth and the motor
         // never has to shove the hull: no torque share, no special speed.
@@ -2135,6 +2213,11 @@ fn drive(
     // A foot that stops just above the terrain is the other half: it has no contact, so the servo
     // keeps pulling and the hull is what moves. Inside `foot_capture` the foot is snapped onto the
     // heightmap under it, which is the leg-contact clamp From the Depths uses.
+    //
+    // Both of these are **body writes**, and `stance_hold: "foot"` replaces them with the joint rates
+    // above: a leg that holds its foot through motor force needs no teleport to undo a drift it did not
+    // cause, and the two must never run together (the pin would fight the very motion the hold drives).
+    let written = settings.stance_hold == config::StanceHold::Pin;
     let gap = gait::distance(report.foot, leg.plant);
     // A locked leg is held by its limits; pinning its foot as well would only fight them.
     let plant_grip = stance && !passive && !idle && settings.stance_grip && gap <= grip;
@@ -2146,7 +2229,7 @@ fn drive(
         && capture > 0.0
         && clearance.is_finite()
         && clearance <= capture;
-    if plant_grip {
+    if plant_grip && written {
         if settings.stance_pin {
             gait::pin_foot(leg.assembly.calf, leg.ik.foot_shift, leg.plant);
         }
@@ -2155,7 +2238,7 @@ fn drive(
         }
         report.foot = gait::foot_world(leg.assembly.calf, leg.ik.foot_shift).unwrap_or(report.foot);
         report.error = gait::distance(report.foot, target);
-    } else if capture {
+    } else if capture && written {
         let at = Vec2 {
             x: report.foot.x,
             y: ground_here,
@@ -2796,6 +2879,85 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_foot_hold_cancels_the_hulls_motion_at_the_foot() {
+        let ik = gait::Ik {
+            hip_shift: Vec2::default(),
+            l1: 20.0,
+            l2: 18.0,
+            theta0: 0.3,
+            phi0: -0.2,
+            foot_shift: Vec2::default(),
+            start: Vec2::default(),
+            target: Vec2::default(),
+        };
+        // The hull's centre at the origin and the hip out on an arm: a pure spin moves the hip too.
+        let hip = Vec2 { x: 10.0, y: 4.0 };
+        let (a1, a2) = (0.6_f32, 1.4_f32);
+        let balance = Balance {
+            hull_x: 0.0,
+            hull_y: 0.0,
+            hull_velocity: Vec2 { x: 1.7, y: -0.4 },
+            hull_omega: 0.25,
+            ..Default::default()
+        };
+
+        let (q1, q2) =
+            foot_hold_rates(ik, hip, a1, a2, balance).expect("a bent leg has a solution");
+
+        // The hip's own world velocity, exactly as the hold computes it.
+        let hip_velocity = Vec2 {
+            x: balance.hull_velocity.x - balance.hull_omega * hip.y,
+            y: balance.hull_velocity.y + balance.hull_omega * hip.x,
+        };
+        // The foot point is `gait::foot_at`'s own formula, repeated in `f64`: everything above is `f32`,
+        // and at these coordinates its quantisation swamps a small-step derivative. The pose is checked
+        // against the real `foot_at` first so the two cannot drift apart.
+        let foot = |a1: f64, a2: f64| -> (f64, f64) {
+            let thigh = a1 + ik.theta0 as f64;
+            let calf = a2 + ik.phi0 as f64;
+            (
+                hip.x as f64 + ik.l1 as f64 * thigh.cos() + ik.l2 as f64 * calf.cos(),
+                hip.y as f64 + ik.l1 as f64 * thigh.sin() + ik.l2 as f64 * calf.sin(),
+            )
+        };
+        let at = gait::foot_at(ik, hip, a1, a2);
+        let (bx, by) = foot(a1 as f64, a2 as f64);
+        assert!((at.x as f64 - bx).abs() < 1e-3 && (at.y as f64 - by).abs() < 1e-3);
+
+        // A small step of the world angles the commanded joint rates imply, plus that hip motion:
+        // the foot point must not move.
+        let step = 1e-6;
+        let now = foot(a1 as f64, a2 as f64);
+        let jointed = foot(
+            a1 as f64 + (balance.hull_omega as f64 + q1 as f64) * step,
+            a2 as f64 + (balance.hull_omega as f64 + q1 as f64 + q2 as f64) * step,
+        );
+        let moved = (
+            (jointed.0 - now.0) / step + hip_velocity.x as f64,
+            (jointed.1 - now.1) / step + hip_velocity.y as f64,
+        );
+
+        assert!(moved.0.abs() < 1e-3 && moved.1.abs() < 1e-3, "{moved:?}");
+    }
+
+    #[test]
+    fn a_straight_leg_has_no_rate_that_holds_its_foot() {
+        let ik = gait::Ik {
+            hip_shift: Vec2::default(),
+            l1: 20.0,
+            l2: 18.0,
+            theta0: 0.0,
+            phi0: 0.0,
+            foot_shift: Vec2::default(),
+            start: Vec2::default(),
+            target: Vec2::default(),
+        };
+
+        // Lying along one line: the foot cannot move along that line at all, so nothing is asked.
+        assert!(foot_hold_rates(ik, Vec2::default(), 0.3, 0.3, Balance::default()).is_none());
+    }
+
+    #[test]
     fn a_filtered_rate_keeps_a_step_and_drops_a_frame_s_flip() {
         // Averaged over `RATE_SMOOTHING_SECONDS` frames, a value that flips sign every frame has to
         // shrink towards zero: this is the wish flip going away.
@@ -2987,6 +3149,7 @@ mod tests {
             rise_rate: 0.0,
             hull_x: 0.0,
             half_couple: true,
+            ..Default::default()
         };
         let lifting = stance_correction(&free, high, -0.145, -0.156, 1.0, -16.4);
         assert!(lifting < -1.0, "{lifting}");

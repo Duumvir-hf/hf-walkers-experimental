@@ -8,9 +8,9 @@ people's LLMs), and its "too slow" section is settled: do not chase speed.**
 
 * Branch `phase4-gait`, remote `experimental`. HEAD `…` (`gj`/`gv`/`bv` + filtered hold rates); before it
   `218efa7` (`jerk` + `stance_freeze`), `de55ed5` (`vpeak`), `02bb193` (brake + body-spin damping).
-* DLL `7F3D58F9C765723E65C1CA0887535817A309DE003D46CE62DE9BF34ADD0C8F04` (626 688 B, 150 tests),
+* DLL `6648F62A535A8592ACF57FE726C57BB6C9EBA4D617BA22CD62C72D5B9DAD6296` (629 760 B, 152 tests),
   installed in `release\Modloader\mods\` **and** `163 Highfleet\Modloader\mods\`. The installed
-  `walkers.json` has `gait.stance_freeze: true` (default = unchanged behaviour).
+  `walkers.json` runs `gait.stance_hold: "foot"` (the new actuator); the shipped template stays `"pin"`.
 * Test install: `AI funnies\163 Highfleet`. Logs `Modloader\logs\Highfleetcracked_<date>.log`.
 * Build: `cargo fmt; cargo test; cargo build --release`, copy the DLL to both places, `git push
   experimental HEAD:main`. Never touch the real Steam install.
@@ -44,6 +44,15 @@ sign every frame; on the 52-unit hip lever that swung `hold` from `-7.1` to `+7.
 squares jumping above/below the foot, user report). Both holds and the idle lock now read a 0.1 s
 first-order filtered rate (`RATE_SMOOTHING_SECONDS`, `walk::smoothed`). Expect the wish to stand still
 and `aim`/`hold` constant; the D gains may need to go up once they no longer answer noise.
+
+## The actuator (new key, THE root-cause path)
+
+`gait.stance_hold`: `"pin"` (default = the old teleport + velocity zero) or `"foot"` (= **no body writes
+at all**: `foot_hold_rates` gives the hip/knee motors the joint rates that keep the foot's world point
+still, added to the servo's). The installed config runs **`"foot"`** for the play check. The pin is the
+root cause of the shake, the foot slip, the speed ceiling and probably the blackout; `foot` is the fix
+and the reading of `foot ... v`, `moved`, `jerk`/`gj` decides it. If the motors cannot hold (large `foot
+v`, no `moved`), raise `torque_scale` - the old 12/4 experiment proved nothing because the pin was on.
 
 ## Still true / do not regress
 
