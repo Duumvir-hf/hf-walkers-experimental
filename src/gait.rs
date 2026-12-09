@@ -92,7 +92,15 @@ const SERVO_DEADBAND: f32 = 0.01;
 /// The pin is a teleport: several units in one frame is a velocity impulse, and it is what can throw a
 /// ship into the air when a plant ends up far from its foot. A foot one or two units off is reeled in
 /// over a few frames instead.
-const PIN_MAX_STEP: f32 = 1.0;
+///
+/// It is also the mod's **blackout** lever. The game's G-force overlay is fed the hull's displacement
+/// per frame over the frame length, once per frame, and its gain saturates at `speed² >= 16000`
+/// (`800000` divisor, `0.02` per frame at the vanilla 50), i.e. **126 units per second**, while the
+/// vanilla decay is 0.5/s, so anything above ~89 u/s accumulates. At 100 fps the old `1.0` was exactly
+/// 100 u/s - above that threshold - so a pin that had to pull a drifting foot home every frame could
+/// darken the screen by itself (2026-12-09, `walkersmall2biglegs2`). Half a unit per frame is 50 u/s at
+/// 100 fps and still fourteen times the fastest gait.
+const PIN_MAX_STEP: f32 = 0.5;
 
 /// `Body` fields the probe reads.
 const BODY_JOINTS: usize = 0x230;

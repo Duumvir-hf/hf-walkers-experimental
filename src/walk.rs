@@ -190,9 +190,14 @@ struct Walk {
     ready: bool,
     /// The "armed but not walking" line was already printed for this run.
     unready_logged: bool,
-    /// How long a standing trot has been inside the idle pose limits, and whether it has locked.
+    /// How long a standing trot has been still, and whether it has locked its joints.
     idle_hold: f32,
     idle_latched: bool,
+    /// The hull's world point on the previous frame, and the largest speed that single frame implied
+    /// since the last frame line: the number the game's G-force blackout is fed.
+    last_x: f32,
+    last_y: f32,
+    peak_speed: f32,
     elapsed: f32,
     last_log: f32,
     hull_start: Vec2,
@@ -395,6 +400,20 @@ pub(crate) fn tick(config: &'static config::Config, dt: f32) {
     // above the ground under the hull, so a slope is followed rather than fought. `rise` is positive
     // when the hull is *higher* than it armed, which is the sign `stance_correction` expects.
     let hull = crate::battle::creature_world_point(walk.creature);
+    // The game's own G-force blackout is fed `distance moved since the previous frame / frame length`,
+    // once per frame, so that is the number a shaking hull shows up in: keep the largest since the last
+    // frame line. 89 u/s is where the vanilla gain beats its decay (see `gait::PIN_MAX_STEP`).
+    if let Some(point) = hull {
+        let step = (point.x - walk.last_x).hypot(point.y - walk.last_y);
+        if dt > 0.0 && step.is_finite() {
+            walk.peak_speed = walk.peak_speed.max(step / dt);
+        }
+        walk.last_x = point.x;
+        walk.last_y = point.y;
+    } else {
+        walk.last_x = walk.hull_start.x;
+        walk.last_y = walk.hull_start.y;
+    }
     let mut balance = Balance {
         rise: hull.map_or(0.0, |point| {
             let ground = gait::ground_under(point.x);
@@ -563,6 +582,7 @@ pub(crate) fn tick(config: &'static config::Config, dt: f32) {
     if walk.elapsed >= walk.last_log + settings.log_interval {
         log_frame(walk, &report, held);
         walk.last_log = walk.elapsed;
+        walk.peak_speed = 0.0;
     }
 
     let stale = report
@@ -2122,6 +2142,9 @@ fn arm(creature: usize, settings: &config::Gait) -> Option<Walk> {
         unready_logged: false,
         idle_hold: 0.0,
         idle_latched: false,
+        last_x: 0.0,
+        last_y: 0.0,
+        peak_speed: 0.0,
         elapsed: 0.0,
         last_log: 0.0,
         hull_start: Vec2 { x: 0.0, y: 0.0 },
@@ -2491,8 +2514,9 @@ fn log_frame(walk: &Walk, report: &[Report], held: Option<f32>) {
         .sum();
     line.push_str(&format!(
         " | hull ({hull_x:.1}, {hull_y:.1}) v ({:.1}, {:.1}) angle {hull_angle:.1} pitch \
-         {pitch:.1} tilt {tilt:.1} rise {:.1} ground {ground:.1} moved {moved:.1} couple {couple:.1}",
-        velocity.x, velocity.y, rise,
+         {pitch:.1} tilt {tilt:.1} rise {:.1} ground {ground:.1} moved {moved:.1} couple {couple:.1} \
+         peak {:.0} u/s",
+        velocity.x, velocity.y, rise, walk.peak_speed,
     ));
 
     log::info!("{line}");
