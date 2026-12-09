@@ -2633,6 +2633,43 @@ What to watch, in this order, on `stance_hold: "foot"`:
 
 If it degrades instead, `"pin"` is the old build's exact behaviour and nothing is lost.
 
+### The sprawl is the arming plant, and the blackout's input is still unknown (2026-12-09, 11:57 log)
+
+First play check of `stance_hold: "foot"`: **the idle blackout is gone**, which is the pin/freeze confirmed
+as its cause. The legs still sprawl, and the log says why:
+
+```
+t=0.5  0 stance back-right  a1 90.0 a2 0.0  foot (-1477.0, 178.6) -> (-1461.4, 196.4) err 23.6  clr 17.8  reach 0.90 FREE
+t=0.5  2 stance front-left  a1 -90.0 a2 0.0 foot (-1323.0, 178.4) -> (-1323.0, 188.4) err 10.0  clr 10.0  reach 0.87 FREE
+...
+t=6.1  0 stance back-right  a1 62.2 a2 3.4  -> (-1478.8, 198.0) err 3.4 clr 1.8 reach 0.90 REACH
+t=6.1  2 stance front-left  a1 -80.7 a2 -25.4 ... reach 0.90 REACH
+```
+
+* Every leg arms with the calf **horizontal** (`a2 0.0`): the gear snap's deployed pose is an L, so the
+  foot hangs ~24 units out to the side and 10-18 units **above** the ground.
+* The first plant was taken at that foot's x, 23.5 units out on a 47.5-unit leg, i.e. **0.87-0.90 of the
+  reach** - on the thigh cone (`thigh -53->-45`, `calf +38->+38` are the cone edges) and at
+  `PLANT_MARGIN`. A leg pinned there can only fold or straighten along the splay, which is the sprawl.
+* Because no foot touches at arming, `touching` is false for both ends, so **all four hips are released**
+  (`FREE`) while the knees unfold the feet down; the hull then sags onto the 3 Hz struts by ~10 units
+  (`rise 0 -> -9.8` over 1.5 s) before the holds climb it back.
+
+**Changed:** the first stance now plants **under the hip** (`first_plant_under_hip`), falling back to the
+foot's own ground when the hip's sample is missing. The same leg then stands at 0.69-0.82 with room both
+ways, and the first swing plants ahead by `leading_step` as usual.
+
+**And the blackout numbers do not fit any theory yet:** `gj` (the per-frame change of `creature+0x1854`,
+the pair `combatEvents` differences) reads **271-1083 u/s^2** on those frame lines while `blackout` stays
+**0.00-0.02**. So the level is *not* fed by that field - or qol's callback is not the one filling it -
+and the earlier "it is an acceleration limit" section is wrong rather than incomplete. The pin's teleport
+and velocity freeze fed the level *somehow*; that is the next thread, and it needs the pin back on for one
+launch to compare (`stance_hold: "pin"` gives blackout again, `"foot"` does not).
+
+Watch in the next log: the legs should stand near-vertical at arming (`reach` 0.7-0.85, no `REACH` on the
+first lines, calf not horizontal), the hull should sag less, and `moved` should start from 0 without the
+hull being walked sideways.
+
 ## Damage and failure
 Legs are ordinary damageable parts.
 A destroyed thigh/calf breaks its chain; the controller drops that chain and keeps the rest walking,

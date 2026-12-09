@@ -54,6 +54,19 @@ root cause of the shake, the foot slip, the speed ceiling and probably the black
 and the reading of `foot ... v`, `moved`, `jerk`/`gj` decides it. If the motors cannot hold (large `foot
 v`, no `moved`), raise `torque_scale` - the old 12/4 experiment proved nothing because the pin was on.
 
+## 2026-12-09 11:57 play check (foot mode)
+
+* **Idle blackout GONE** -> the pin/freeze was its cause, confirmed.
+* **`blackout` is NOT fed by `creature+0x1854` after all**: `gj` 271-1083 u/s² with `blackout` 0.00-0.02
+  on the same lines. Next thread: re-run with `stance_hold: "pin"` to see the level come back, then find
+  what the pin did that the accumulator reads. Do not trust the "acceleration limit" section.
+* **Sprawl** = the arming plant was taken under the *deployed foot* (24 units out in the gear's L pose),
+  so every leg armed at `reach 0.87-0.90`, on the thigh cone, with `REACH` from the first frame; and with
+  no foot touching, all four hips were released and the hull sagged ~10 units onto the 3 Hz struts.
+  Fixed: `first_plant_under_hip` (stance under the hip, fallback to the foot's ground).
+* Log shape to read first: `reach` and the `REACH`/`FREE` flags on the first 10 lines, `a2` (the calf's
+  world angle; `0` = horizontal = the deployed L), and `rise`'s dip after arming.
+
 ## Still true / do not regress
 
 * **Medium legs walk correctly** (24.1-unit rig); the user is happy.

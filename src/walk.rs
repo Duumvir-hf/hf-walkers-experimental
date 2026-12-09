@@ -1220,6 +1220,33 @@ fn first_plant(
     }
 }
 
+/// The plant the trot's first stance takes: **under the hip**, on the ground there.
+///
+/// The deployed gear pose is an L - the gear snap leaves the calf horizontal - so the foot sits about a
+/// quarter of a leg out to the side and a quarter of a leg above the ground. Taking the first plant
+/// under that foot (which is what this did) starts every leg at 0.85-0.90 of its reach, on the thigh
+/// cone and at `PLANT_MARGIN` from the first frame, and a leg pinned there can only fold or straighten
+/// along the splay. That is the big rigs' *"legs sprawl all over the place"*: 2026-12-09 11:57, the front
+/// plants 23.5 units out on a 47.5-unit leg, `reach 0.87` and `REACH` on every frame line. Under the hip
+/// the same leg stands at 0.69-0.82 with the stroke's room on both sides, and the first swing's
+/// `leading_step` puts the next plant where the walk actually wants it.
+///
+/// A hip with no terrain under it falls back to the foot's own plant, so one failed sample cannot leave
+/// the leg passive.
+fn first_plant_under_hip(
+    hip: Vec2,
+    foot: Vec2,
+    hip_ground: f32,
+    foot_ground: f32,
+    reach: f32,
+) -> Vec2 {
+    if hip_ground.is_finite() {
+        first_plant(hip, hip.x, hip_ground, hip_ground, foot, reach)
+    } else {
+        first_plant(hip, foot.x, foot_ground, hip_ground, foot, reach)
+    }
+}
+
 /// How many points of a step are tried before its ground is given up on.
 const PLANT_TRIES: usize = 8;
 /// The nearest fraction of a step that is still worth planting: under the hip there is no reach.
@@ -2430,14 +2457,13 @@ fn take_models(walk: &mut Walk, settings: &config::Gait) -> bool {
         };
         leg.ik = ik;
         let hip = gait::hip_point(leg.assembly).unwrap_or(ik.start);
-        // The deployed foot hangs wherever the gear snap left it; a stance taken there has no
-        // ground under it to push against. Start the plant on the terrain under the foot instead.
-        let plant = first_plant(
+        // The deployed foot hangs wherever the gear snap left it, which is out to the side in the
+        // gear's L pose; the first stance stands under the hip instead (see `first_plant_under_hip`).
+        let plant = first_plant_under_hip(
             hip,
-            ik.start.x,
-            gait::ground_under(ik.start.x),
-            gait::ground_under(hip.x),
             ik.start,
+            gait::ground_under(hip.x),
+            gait::ground_under(ik.start.x),
             ik.l1 + ik.l2,
         );
         leg.plant = plant;
@@ -3469,6 +3495,25 @@ fn the_first_plant_goes_to_the_terrain_when_the_leg_can_reach_it() {
     // No terrain sample: the hanging foot is kept.
     let plant = first_plant(hip, 8.0, f32::NAN, 20.0, hanging, 24.0);
     assert_eq!(plant, hanging);
+}
+
+#[test]
+fn the_first_plant_prefers_the_ground_under_the_hip() {
+    let hip = Vec2 { x: 0.0, y: 0.0 };
+    // The gear's L pose leaves the foot out to the side, 10 units up.
+    let hanging = Vec2 { x: 8.0, y: 6.9 };
+
+    // Terrain under the hip: the stance stands there, not under the splayed foot.
+    assert_eq!(
+        first_plant_under_hip(hip, hanging, 20.0, 20.0, 24.0),
+        Vec2 { x: 0.0, y: 20.0 }
+    );
+
+    // No sample under the hip: the foot's own ground is kept rather than nothing.
+    assert_eq!(
+        first_plant_under_hip(hip, hanging, f32::NAN, 20.0, 24.0),
+        Vec2 { x: 8.0, y: 20.0 }
+    );
 }
 
 #[test]
