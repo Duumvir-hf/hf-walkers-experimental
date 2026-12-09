@@ -198,6 +198,13 @@ struct Walk {
     last_x: f32,
     last_y: f32,
     peak_speed: f32,
+    /// The largest the hull's **own velocity** has been since the last line, in units per second.
+    ///
+    /// Not the same as `peak_speed`: that is the position delta over the frame, this is what the body
+    /// says it is doing. A velocity that pops every frame and is cancelled again barely moves the hull
+    /// but shows on anything that reads velocity - the in-battle speedometer was flashing `x` / `x+5`
+    /// km/h while the displacement stayed in the tens (2026-12-09).
+    peak_velocity: f32,
     /// The longest frame since the last line, in game seconds: a hitch is what lets the blackout level
     /// fill even when the hull is slow, because its accumulation is scaled by the frame time.
     peak_dt: f32,
@@ -418,6 +425,17 @@ pub(crate) fn tick(config: &'static config::Config, dt: f32) {
         walk.last_x = walk.hull_start.x;
         walk.last_y = walk.hull_start.y;
     }
+    // The frame's own velocity: the height hold's rate, and a reading the game itself uses - the
+    // in-battle speedometer shows a hull speed, and 2026-12-09 it was **flashing between x and x+5
+    // km/h**, i.e. the hull's own velocity is flipping by ~1.4 units/s every frame while its *position*
+    // barely moves (the displacement `peak` above was 1-22 u/s). A velocity that pops and is cancelled
+    // again is invisible to a position measure and very visible to anything that reads the velocity, so
+    // keep its maximum too.
+    let velocity = hull_velocity(walk.creature).unwrap_or_default();
+    let speed = velocity.x.hypot(velocity.y);
+    if speed.is_finite() {
+        walk.peak_velocity = walk.peak_velocity.max(speed);
+    }
     let mut balance = Balance {
         rise: hull.map_or(0.0, |point| {
             let ground = gait::ground_under(point.x);
@@ -427,9 +445,8 @@ pub(crate) fn tick(config: &'static config::Config, dt: f32) {
                 walk.hull_start.y - point.y
             }
         }),
-        // The frame's own velocity, so the height hold has a rate to damp with: y points down, so a
-        // hull sinking has a positive `vy` and a negative rate of rise.
-        rise_rate: hull_velocity(walk.creature).map_or(0.0, |velocity| -velocity.y),
+        // y points down, so a hull sinking has a positive `vy` and a negative rate of rise.
+        rise_rate: -velocity.y,
         hull_x: hull.map_or(walk.hull_start.x, |point| point.x),
         half_couple: false,
     };
@@ -587,6 +604,8 @@ pub(crate) fn tick(config: &'static config::Config, dt: f32) {
         log_frame(walk, &report, held);
         walk.last_log = walk.elapsed;
         walk.peak_speed = 0.0;
+        walk.peak_velocity = 0.0;
+        walk.peak_dt = 0.0;
     }
 
     let stale = report
@@ -2154,6 +2173,7 @@ fn arm(creature: usize, settings: &config::Gait) -> Option<Walk> {
         last_x: 0.0,
         last_y: 0.0,
         peak_speed: 0.0,
+        peak_velocity: 0.0,
         peak_dt: 0.0,
         elapsed: 0.0,
         last_log: 0.0,
@@ -2544,11 +2564,12 @@ fn log_frame(walk: &Walk, report: &[Report], held: Option<f32>) {
     line.push_str(&format!(
         " | hull ({hull_x:.1}, {hull_y:.1}) v ({:.1}, {:.1}) angle {hull_angle:.1} pitch \
          {pitch:.1} tilt {tilt:.1} rise {:.1} ground {ground:.1} moved {moved:.1} couple {couple:.1} \
-         peak {:.0} u/s dtmax {:.3} s blackout {:.2}",
+         peak {:.0} u/s vpeak {:.0} u/s dtmax {:.3} s blackout {:.2}",
         velocity.x,
         velocity.y,
         rise,
         walk.peak_speed,
+        walk.peak_velocity,
         walk.peak_dt,
         blackout_level(),
     ));
