@@ -15,6 +15,12 @@ confirmed the **wish jitter is gone** on this line of builds.**
    a 24-unit one at the same foot speed (cycle 4 s -> 7.9 s, `servo_speed` 2 -> 1.01 rad/s). The `trot
    armed` line prints the effective period. Not scaled: `torque_scale`, `strut_hz`, the frame-derived
    time constants.
+5. **Per-leg torque**: `legs.<oid>.torque_scale` (optional, `Option<f32>`, validated > 0 and finite)
+   overrides `gait.torque_scale` for one part; resolved once at arming in `walk::torque_scale_of`, so the
+   frame cost is unchanged. The per-leg setup line prints `torque x<value>`.
+
+**STATE (2026-12-09 13:40): tree `44b07bf`, installed DLL
+`F191399712F32B28F778C775C9EED21EFEF0D853F1754A2747042FCB65375265` (629 248 B, 151 tests).**
 
 `stance_hold`/`foot` mode, the plant-under-hip change and the `stance_freeze` key are **gone** (reverted
 in `1b8bb94`, their reasoning is in the doc). **The pin is the actuator**; a real foothold has to be a
