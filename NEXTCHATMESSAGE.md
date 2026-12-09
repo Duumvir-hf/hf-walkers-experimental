@@ -1,23 +1,33 @@
-# hf_walkers — RESTORED to the 2026-12-08 14:31 build. Resume note
+# hf_walkers — base `de55ed5` + three fixes. Resume note
 
-**STATE (2026-12-09 12:40): the tree is `a46d1d1`'s (`src/`, `release/`), installed in `163 Highfleet` as
-DLL `D24AB929DC0E3FDB8DE903566869EB55826CAD68D186F9EDD930D10C266D901D` (622 080 B, 147 tests). The
-installed `walkers.json` has the two new keys removed (`stance_hold`, `stance_freeze`) because this build
-rejects unknown keys.** Everything below describes the 12-09 attack that was then **reverted** - read it as
-research, not as state, and re-apply one piece at a time with the small rig tested first:
-`218efa7` (jerk + stance_freeze), `88dcf6a` (filtered hold rates + gv/gj/bv), `b95f088` (foot hold),
-`d069591` (first plant under the hip), `9bc7fac` (wake + push alignment).
+**STATE (2026-12-09 13:00): tree `485d7da`, installed DLL
+`1565DD8595E165D7A88E3D86931EE02722EA37BE661AA8C841ED4F2C6224742B` (625 152 B, 149 tests). Base is
+`de55ed5` (the 07:22 build: hold offset cap, PIN_MAX_STEP 0.5, brake, body-spin damping, cached overlay
+ground) plus exactly three changes, none of which touches how a foot is held:**
 
-**Why it was reverted:** `stance_hold: "foot"` writes no body, and the joint motors cannot plant a foot
-5.6 units above its plant on a 24-unit leg, so every leg read `FREE` from the first frame and the hull
-pitched onto one pair (12:31 log: `rise 0 -> 9.7`, pitch follows it, rear `reach 0.74 -> 0.21`, `moved`
-never changes). The first-plant change then put the wish *across* the leg on the big rigs, where a freed
-hip cannot swing. **The teleport pin is the actuator at this stage's torque**; replacing it needs a real
-foothold (a joint), not a velocity servo.
+1. **Filtered hold rates** (`RATE_SMOOTHING_SECONDS` 0.1, `walk::smoothed`): the user's wish square jumping
+   7-14 units every frame, and the blackout that follows it, are the two D terms differentiating a
+   per-frame signal.
+2. **`gait::wake_body`**: box2d `autoSleep` stops a settled island and `Joint_SetMotor` does not wake it
+   (`b2Body+0x04` bit `0x02`, `+0xAC` timer).
+3. **Push deadband**: `pushing` needs the foot more than a grip gap above its wish, not any fraction
+   (every leg within 0.45 units of its plant was released forever, so A/D did nothing).
 
-Read `docs/PHASE4-GAIT.md`'s last 8 `###` sections for the history; this file is the resume. `AGENTS.md`
-is stale (user says it is for other people's LLMs), and its "too slow" section is settled: do not chase
-speed.
+`stance_hold`/`foot` mode, the plant-under-hip change and the `stance_freeze` key are **gone** (reverted
+in `1b8bb94`, their reasoning is in the doc). **The pin is the actuator**; a real foothold has to be a
+joint, not a velocity servo.
+
+## Still open
+
+* The trailing pair lifting the ship when the leading pair goes out of reach (the pitch couple as a lift;
+  `half_couple`/`max_rise` only partly cover it).
+* The blackout's real input: `jerk` (frame line) is `|Δ hull velocity|/dt` from `creature+0x1854`; the
+  `dag` question is whether the level follows it - the 12:22 log had `gj` 500-1000 with `blackout` 0.00,
+  so do not assume it.
+* Lag: acceptable per the user. `draw_targets` / `verbose_logging` are the levers.
+
+Read `docs/PHASE4-GAIT.md`'s last 8 `###` sections for the history. `AGENTS.md` is stale (user says it is
+for other people's LLMs), and its "too slow" section is settled: do not chase speed.
 
 ## State
 
