@@ -47,6 +47,27 @@ const PLANT_MARGIN: f32 = 0.90;
 /// a 0.5 rad/s frame at 36.8 s in the 2026-12-08 02:43 log into `hold -10` on one leg and `+9.5` on
 /// the other, a one-frame kick that lifted a planted foot at 2 u/s.
 const HOLD_PITCH_LIMIT: f32 = 0.35;
+/// The furthest a hold may throw a stance's foot wish away from its plant, as a fraction of the leg.
+///
+/// A hold is a **displacement** command: the pin turns the wish offset into hull motion, so an offset
+/// of half a leg is the hull being told to move half a leg at that end. The pitch term scales with
+/// `hip_x - hull_x`, and on a wide rig that lever is more than the leg is long (2026-12-09,
+/// `walkersmall2biglegs2`: hips 107 units apart on 47.5-unit legs, so a 3-second-lookahead D term on a
+/// 5 deg/s rock asked for **18 units** of offset, both ways, every half second - the legs shook the
+/// hull into a g-force blackout while it stood still). 15 % of the leg is the most that reads as a
+/// correction rather than a limb throw.
+const HOLD_OFFSET_LIMIT: f32 = 0.15;
+/// How long the two holds look back when they read a rate, in game seconds.
+///
+/// Both D terms read a rate the game reports per frame: the hull's rate of rise and its angular rate.
+/// At 100 fps that reading is mostly the frame's own noise - the body's angular velocity flips by a
+/// couple of hundredths of a radian per second every frame - and `pitch_rate_gain 3` on a 50-unit hip
+/// lever turns that into a wish that swings 7-14 units **every frame**, above the foot one frame and
+/// below it the next (user, 2026-12-09: *"the wish position white square switching positions (approx.
+/// 7-14 units of vertical movement) every single frame"*, with the g-force blackout following exactly
+/// that). A first-order filter this long passes a real step's rate (second scale) and kills the ~50 Hz
+/// flip; it is the difference between a rate and its own quantisation.
+const RATE_SMOOTHING_SECONDS: f32 = 0.1;
 /// The fraction of a swing at which the foot reaches its plant; the rest is the settle that lets the
 /// servo extend into it (see `drive`).
 const SWING_ARRIVE: f32 = 0.8;
@@ -180,6 +201,32 @@ struct Walk {
     ready: bool,
     /// The "armed but not walking" line was already printed for this run.
     unready_logged: bool,
+    /// How long a standing trot has been still, and whether it has locked its joints.
+    idle_hold: f32,
+    idle_latched: bool,
+    /// The hull's world point on the previous frame, and the largest speed that single frame implied
+    /// since the last frame line: the number the game's G-force blackout is fed.
+    last_x: f32,
+    last_y: f32,
+    peak_speed: f32,
+    /// The largest the hull's **own velocity** has been since the last line, in units per second.
+    ///
+    /// Not the same as `peak_speed`: that is the position delta over the frame, this is what the body
+    /// says it is doing. A velocity that pops every frame and is cancelled again barely moves the hull
+    /// but shows on anything that reads velocity - the in-battle speedometer was flashing `x` / `x+5`
+    /// km/h while the displacement stayed in the tens (2026-12-09).
+    peak_velocity: f32,
+    /// The largest **change** of that velocity per frame since the last line, over that frame, in units
+    /// per second squared: exactly what the game's G-force blackout is fed (see `jerk_of`).
+    last_velocity: Vec2,
+    peak_jerk: f32,
+    /// The hull's rate of rise and its angular rate as the holds see them, low-passed by
+    /// [`RATE_SMOOTHING_SECONDS`].
+    smooth_rise_rate: f32,
+    smooth_pitch_rate: f32,
+    /// The longest frame since the last line, in game seconds: a hitch is what lets the blackout level
+    /// fill even when the hull is slow, because its accumulation is scaled by the frame time.
+    peak_dt: f32,
     elapsed: f32,
     last_log: f32,
     hull_start: Vec2,
@@ -292,6 +339,7 @@ pub(crate) fn tick(config: &'static config::Config, dt: f32) {
     };
 
     walk.elapsed += dt;
+    walk.peak_dt = walk.peak_dt.max(dt);
 
     if !walk.armed {
         if !on_ground(walk.creature) || !at_rest(walk.creature) {
@@ -376,12 +424,61 @@ pub(crate) fn tick(config: &'static config::Config, dt: f32) {
     // Its rate, for the hold's damping term. The frame part's own angular velocity already has the
     // same sign as that angle, and it is measured, not differenced, so a 60 Hz frame cannot alias it.
     let hull_rate = hull_angle_rate(walk.creature).unwrap_or(0.0);
+    // The hull is kept awake while the trot runs: box2d's `autoSleep` otherwise stops a settled rig
+    // from answering its own motors (see `gait::wake_body`).
+    // SAFETY: the trot only exists for a live creature, which the angle read above already used.
+    let frame = unsafe { crate::battle::root_part(walk.creature) };
+    if frame != 0 {
+        gait::wake_body(frame);
+    }
 
     // The hull's height and x since arming, for the stance legs' height/pitch hold. Both are measured
     // from the arming pose, so the terrain's own tilt is what the hull keeps; the height is the gap
     // above the ground under the hull, so a slope is followed rather than fought. `rise` is positive
     // when the hull is *higher* than it armed, which is the sign `stance_correction` expects.
     let hull = crate::battle::creature_world_point(walk.creature);
+    // The game's own G-force blackout is fed `distance moved since the previous frame / frame length`,
+    // once per frame, so that is the number a shaking hull shows up in: keep the largest since the last
+    // frame line. 89 u/s is where the vanilla gain beats its decay (see `gait::PIN_MAX_STEP`).
+    if let Some(point) = hull {
+        let step = (point.x - walk.last_x).hypot(point.y - walk.last_y);
+        if dt > 0.0 && step.is_finite() {
+            walk.peak_speed = walk.peak_speed.max(step / dt);
+        }
+        walk.last_x = point.x;
+        walk.last_y = point.y;
+    } else {
+        walk.last_x = walk.hull_start.x;
+        walk.last_y = walk.hull_start.y;
+    }
+    // The frame's own velocity: the height hold's rate, and a reading the game itself uses - the
+    // in-battle speedometer shows a hull speed, and 2026-12-09 it was **flashing between x and x+5
+    // km/h**, i.e. the hull's own velocity is flipping by ~1.4 units/s every frame while its *position*
+    // barely moves (the displacement `peak` above was 1-22 u/s). A velocity that pops and is cancelled
+    // again is invisible to a position measure and very visible to anything that reads the velocity, so
+    // keep its maximum too.
+    let velocity = hull_velocity(walk.creature).unwrap_or_default();
+    let speed = velocity.x.hypot(velocity.y);
+    if speed.is_finite() {
+        walk.peak_velocity = walk.peak_velocity.max(speed);
+        let jerk = jerk_of(walk.last_velocity, velocity, dt);
+        if jerk.is_finite() {
+            walk.peak_jerk = walk.peak_jerk.max(jerk);
+        }
+    }
+    walk.last_velocity = velocity;
+    // The holds read **filtered** rates: the raw ones flip sign with the frame's noise, which is the
+    // wish square the user watches jumping 7-14 units every frame (see `RATE_SMOOTHING_SECONDS`). The
+    // idle lock's stillness test reads the same pair, so a buzzing hull can still count as standing.
+    let rise_rate = -velocity.y;
+    walk.smooth_rise_rate = smoothed(walk.smooth_rise_rate, rise_rate, dt, RATE_SMOOTHING_SECONDS);
+    walk.smooth_pitch_rate = smoothed(
+        walk.smooth_pitch_rate,
+        hull_rate,
+        dt,
+        RATE_SMOOTHING_SECONDS,
+    );
+    let hull_rate = walk.smooth_pitch_rate;
     let mut balance = Balance {
         rise: hull.map_or(0.0, |point| {
             let ground = gait::ground_under(point.x);
@@ -391,9 +488,8 @@ pub(crate) fn tick(config: &'static config::Config, dt: f32) {
                 walk.hull_start.y - point.y
             }
         }),
-        // The frame's own velocity, so the height hold has a rate to damp with: y points down, so a
-        // hull sinking has a positive `vy` and a negative rate of rise.
-        rise_rate: hull_velocity(walk.creature).map_or(0.0, |velocity| -velocity.y),
+        // y points down, so a hull sinking has a positive `vy` and a negative rate of rise.
+        rise_rate: walk.smooth_rise_rate,
         hull_x: hull.map_or(walk.hull_start.x, |point| point.x),
         half_couple: false,
     };
@@ -404,10 +500,24 @@ pub(crate) fn tick(config: &'static config::Config, dt: f32) {
     // Not while the pose is still wrong, though: a hull that is tilted or sunk but standing still has to
     // be levelled by the holds, and the locks would freeze it where it is (2026-12-08 13:57: 12 degrees
     // of nose-up appeared *while standing*, and every re-arm then kept it).
-    let idle = walk.ready
-        && advance <= 0.0
-        && pitch.abs() <= IDLE_LEVEL_LIMIT
-        && balance.rise.abs() <= IDLE_RISE_LIMIT;
+    //
+    // The lock has hysteresis, or it chatters: it engages only after the pose has been good for
+    // `IDLE_SETTLE_SECONDS`, and it lets go only once the pose is properly out again.
+    if !walk.ready || advance > 0.0 {
+        walk.idle_hold = 0.0;
+        walk.idle_latched = false;
+    } else if pitch.abs() > IDLE_RELEASE_LEVEL || balance.rise.abs() > IDLE_RELEASE_RISE {
+        walk.idle_hold = 0.0;
+        walk.idle_latched = false;
+    } else if balance.rise_rate.abs() <= IDLE_STILL_RISE && hull_rate.abs() <= IDLE_STILL_RATE {
+        walk.idle_hold += dt;
+        if walk.idle_hold >= IDLE_SETTLE_SECONDS {
+            walk.idle_latched = true;
+        }
+    } else {
+        walk.idle_hold = 0.0;
+    }
+    let idle = walk.ready && advance <= 0.0 && walk.idle_latched;
 
     // Which ends of the hull are carrying it, from the last frame's reports. A stance leg's hip motor
     // reacts against the hull, so its whole torque budget ends up as a torque **on the hull**: with the
@@ -536,6 +646,10 @@ pub(crate) fn tick(config: &'static config::Config, dt: f32) {
     if walk.elapsed >= walk.last_log + settings.log_interval {
         log_frame(walk, &report, held);
         walk.last_log = walk.elapsed;
+        walk.peak_speed = 0.0;
+        walk.peak_velocity = 0.0;
+        walk.peak_jerk = 0.0;
+        walk.peak_dt = 0.0;
     }
 
     let stale = report
@@ -595,10 +709,22 @@ const UNREADY_SECONDS: f32 = 2.0;
 /// -37.2, -40.2 on six successive armings). Standing still is exactly when the holds can fix that, so
 /// the cycle waits for it.
 const READY_LEVEL_LIMIT: f32 = 6.0_f32.to_radians();
-/// How level a **standing** trot must be before it lets go of the holds and locks its joints.
-const IDLE_LEVEL_LIMIT: f32 = 2.0_f32.to_radians();
-/// How far from its arming height a standing trot must be before it stops correcting its height.
-const IDLE_RISE_LIMIT: f32 = 1.0;
+/// How still a standing trot must be before it lets go of the holds and locks its joints, in units per
+/// second of hull rise and radians per second of hull turn.
+///
+/// Stillness, not a pose: the first version asked for the pose to be *inside* 2 degrees and 1 unit, and
+/// a rig that could not reach that (2026-12-09: `rise -1.1..-1.3` on `walkersmall2biglegs2`) never
+/// locked at all - so the servos kept driving a hull that was rocking, with the pitch term throwing the
+/// legs 18 units each way and the ship shaken into a g-force blackout. A trot that has stopped moving is
+/// a trot to clamp, whatever angle it stopped at; it only unlocks when the pose is properly out again.
+const IDLE_STILL_RISE: f32 = 0.5;
+const IDLE_STILL_RATE: f32 = 0.1;
+/// How long a standing trot must already be still before the joints may lock.
+const IDLE_SETTLE_SECONDS: f32 = 0.5;
+/// How far out of line a locked trot may get before it lets go of the locks and corrects again.
+const IDLE_RELEASE_LEVEL: f32 = 8.0_f32.to_radians();
+/// How far from its arming height a locked trot may drift before it unlocks.
+const IDLE_RELEASE_RISE: f32 = 3.0;
 
 /// The hull is at rest: slow enough, and not turning, for its feet to be planted and trusted.
 fn at_rest(creature: usize) -> bool {
@@ -710,6 +836,37 @@ fn hull_velocity(creature: usize) -> Option<Vec2> {
     }
 
     gait::body_velocity(frame)
+}
+
+/// The hull's acceleration over one frame, in game units per second squared.
+///
+/// This is what the game's G-force blackout is fed: `combatEvents` differences `creature+0x1854` (which
+/// `Creature_CalculateStats` copies from the frame part's `+0x130`) against the value it stored on the
+/// previous frame, takes the length and divides by the frame length. Its gain is
+/// `min(a^2 / 800000, 0.02)` per frame against a `0.5`/s decay, so it wins above `a = 89.4` units/s^2 -
+/// at 100 fps a velocity **change** of just 0.89 units/s in one frame. Watching this number is how a
+/// shaking hull is told apart from a fast one.
+fn jerk_of(previous: Vec2, now: Vec2, dt: f32) -> f32 {
+    if !(dt > 0.0) {
+        return 0.0;
+    }
+
+    (now.x - previous.x).hypot(now.y - previous.y) / dt
+}
+
+/// One frame of a first-order low-pass towards `target`, with a `tau` second time constant.
+///
+/// A frozen clock or a non-positive `tau` passes the target straight through; a non-finite target keeps
+/// the previous value instead of poisoning the filter.
+fn smoothed(previous: f32, target: f32, dt: f32, tau: f32) -> f32 {
+    if !target.is_finite() {
+        return previous;
+    }
+    if !(dt > 0.0) || !(tau > 0.0) {
+        return target;
+    }
+
+    previous + (target - previous) * (1.0 - (-dt / tau).exp())
 }
 
 /// A solved pose after the movement cone, with the requests it came from (for the log).
@@ -1663,7 +1820,12 @@ fn drive(
                 // its height, because that is the only time a hull that armed tilted can be brought
                 // back (see `READY_LEVEL_LIMIT`). A locked (idle) leg skips them - its motors are off,
                 // so a correction there commands nothing.
-                stance_correction(settings, balance, pitch, hull_rate, direction, hip_now.x)
+                let correction =
+                    stance_correction(settings, balance, pitch, hull_rate, direction, hip_now.x);
+                // A hold is a displacement, and the pin turns it into hull motion: see
+                // `HOLD_OFFSET_LIMIT`. Without this a wide rig's couple is a limb throw every frame.
+                let limit = HOLD_OFFSET_LIMIT * reach_now;
+                correction.clamp(-limit, limit)
             } else {
                 0.0
             };
@@ -1744,6 +1906,9 @@ fn drive(
     let Some(pose) = gait::ik_pose(leg.assembly, leg.ik) else {
         return report;
     };
+    // The legs are kept awake here, where their bodies were just read (see `gait::wake_body`).
+    gait::wake_body(leg.assembly.thigh);
+    gait::wake_body(leg.assembly.calf);
     report.hip = pose.hip;
     report.a1 = pose.a1;
     report.a2 = pose.a2;
@@ -1830,16 +1995,16 @@ fn drive(
 
     // A PD servo: the angle error moves the joint, the joint's own speed brakes it. Without the
     // brake the hull bounces around the target instead of settling onto its legs.
+    //
+    // The speed is **read from the bodies**, not differenced between frames: `a1`/`a2` are the thigh's
+    // and the calf's own world angles, so their b2 angular velocities are exactly the two rates, and a
+    // difference over a frame is that measurement plus the frame's own noise (a short frame divides a
+    // tiny angle by a tiny dt). The joints were being damped by a noisy term, which is one more thing
+    // that made a heavy leg buzz instead of settle.
     let thigh = gait::wrap_angle(a1 - pose.a1);
     let calf = gait::wrap_angle(a2 - pose.a2) - thigh;
-    let (omega1, omega2) = if dt > 0.0 {
-        (
-            gait::wrap_angle(pose.a1 - leg.last_a1) / dt,
-            gait::wrap_angle(pose.a2 - leg.last_a2) / dt,
-        )
-    } else {
-        (0.0, 0.0)
-    };
+    let omega1 = gait::body_angular_velocity(leg.assembly.thigh).unwrap_or(0.0);
+    let omega2 = gait::body_angular_velocity(leg.assembly.calf).unwrap_or(0.0);
     leg.last_a1 = pose.a1;
     leg.last_a2 = pose.a2;
 
@@ -1849,8 +2014,14 @@ fn drive(
     // instead of dropping the foot (2026-12-08: the front half of a walker went 14 units up during the
     // arming settle, its legs stretched forward with `clr` 4 -> 14, while the back pair held). The rest
     // pose is not a reach, so it is allowed.
-    let pushing =
-        stance && !in_contact && !resting && target.y > live_foot.map_or(f32::NAN, |foot| foot.y);
+    //
+    // The reach has a **deadband of the grip gap**: a foot within a couple of units of its wish is on
+    // its plant, and treating that as "must be lowered" released the hip of every leg in the rig and
+    // left the whole trot with nothing that could carry (2026-12-09, 12:37 log, first battle: all four
+    // `FREE` from the first line with `err` 0.45-3, `rise` drifting 1.4 -> 9.2, `moved` going backwards,
+    // and A/D doing nothing at all).
+    let above_wish = live_foot.map_or(f32::NEG_INFINITY, |foot| foot.y - target.y);
+    let pushing = stance && !in_contact && !resting && above_wish > grip;
     // The hip's motor is the only actuator whose reaction goes straight into the hull: the knee's
     // reaction dies in the thigh/calf pair. So it is released while the other end of the hull has
     // nothing that can stand (otherwise the torque that should drive the walk is a pure rotation over
@@ -1892,9 +2063,14 @@ fn drive(
         gait::drive_joint(leg.assembly.hip, hip_rate, hip_torque, settings.servo_speed);
         gait::drive_joint(leg.assembly.knee, knee_rate, torque, settings.servo_speed);
     } else if idle {
-        // The joints are locked by their revolute limits; leave the motors off so nothing fights them.
-        gait::set_motor(leg.assembly.hip, 0.0, 0.0);
-        gait::set_motor(leg.assembly.knee, 0.0, 0.0);
+        // A limiter alone is a bounce. The clamped pose is a **narrow revolute window** (`IDLE_LOCK`,
+        // +-2.9 degrees) with the motors off, so a heavy leg rattles from one stop to the other at the
+        // physics rate and shakes the hull with nothing damping it - 2026-12-09: the heavy legs
+        // *"constantly shaking while they're supposed to be clamped"*, in both idle and walking
+        // directions of the blackout. A brake (speed 0 at the full motor torque) damps that motion
+        // while the limits keep holding the pose, which is exactly the state "clamped" should mean.
+        gait::set_motor(leg.assembly.hip, 0.0, torque);
+        gait::set_motor(leg.assembly.knee, 0.0, torque);
     } else {
         gait::drive_joint(leg.assembly.hip, hip_rate, hip_torque, settings.servo_speed);
         gait::drive_joint(leg.assembly.knee, knee_rate, torque, settings.servo_speed);
@@ -2076,6 +2252,17 @@ fn arm(creature: usize, settings: &config::Gait) -> Option<Walk> {
         armed: false,
         ready: false,
         unready_logged: false,
+        idle_hold: 0.0,
+        idle_latched: false,
+        last_x: 0.0,
+        last_y: 0.0,
+        peak_speed: 0.0,
+        peak_velocity: 0.0,
+        last_velocity: Vec2 { x: 0.0, y: 0.0 },
+        peak_jerk: 0.0,
+        smooth_rise_rate: 0.0,
+        smooth_pitch_rate: 0.0,
+        peak_dt: 0.0,
         elapsed: 0.0,
         last_log: 0.0,
         hull_start: Vec2 { x: 0.0, y: 0.0 },
@@ -2344,6 +2531,25 @@ fn key_down(vk: i32) -> bool {
     (state as u16 & 0x8000) != 0
 }
 
+/// The game's G-force blackout level, `breathAcceleration_` (the global `highfleet-qol` names in its
+/// own `blackout` module, `0x1_43a1_1934` on 1.163). Read-only here: it is the only way to know whether
+/// what the screen shows is that overlay at all, because the overlay is fed the hull's displacement per
+/// frame (see [`gait::PIN_MAX_STEP`] for the threshold arithmetic) and the walker's own hull moves far
+/// slower than that - 2026-12-09, the largest single-frame hull speed over a whole walk was 22 u/s
+/// against the ~89 u/s the gain needs to beat its decay, with two exceptions at the arming teleports.
+const BLACKOUT_LEVEL: usize = 0x1_43a1_1934;
+
+/// The blackout level, and the longest frame since the last line (a hitch is what can fill that level
+/// even with a slow hull, because the accumulation is scaled by the frame time).
+fn blackout_level() -> f32 {
+    if !crate::mem::readable(BLACKOUT_LEVEL, 4) {
+        return f32::NAN;
+    }
+
+    // SAFETY: the global was just proved readable.
+    unsafe { crate::mem::read_f32(BLACKOUT_LEVEL) }
+}
+
 /// One line per interval: both legs, the hull and the ground under it.
 fn log_frame(walk: &Walk, report: &[Report], held: Option<f32>) {
     let hull = crate::battle::creature_world_point(walk.creature);
@@ -2445,8 +2651,16 @@ fn log_frame(walk: &Walk, report: &[Report], held: Option<f32>) {
         .sum();
     line.push_str(&format!(
         " | hull ({hull_x:.1}, {hull_y:.1}) v ({:.1}, {:.1}) angle {hull_angle:.1} pitch \
-         {pitch:.1} tilt {tilt:.1} rise {:.1} ground {ground:.1} moved {moved:.1} couple {couple:.1}",
-        velocity.x, velocity.y, rise,
+         {pitch:.1} tilt {tilt:.1} rise {:.1} ground {ground:.1} moved {moved:.1} couple {couple:.1} \
+         peak {:.0} u/s vpeak {:.0} u/s jerk {:.0} u/s2 dtmax {:.3} s blackout {:.2}",
+        velocity.x,
+        velocity.y,
+        rise,
+        walk.peak_speed,
+        walk.peak_velocity,
+        walk.peak_jerk,
+        walk.peak_dt,
+        blackout_level(),
     ));
 
     log::info!("{line}");
@@ -2520,6 +2734,45 @@ fn complaint(message: &'static str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_steady_velocity_is_no_jerk_and_a_flip_is_a_hundred_units_per_second_squared() {
+        let still = Vec2 { x: 0.5, y: -0.25 };
+
+        // A hull that keeps its velocity frame after frame reads as zero acceleration.
+        assert_eq!(jerk_of(still, still, 0.01), 0.0);
+
+        // At 100 fps one unit per second of change in one frame is exactly 100 units/s^2, over the
+        // 89.4 the vanilla gain needs to beat its decay.
+        let flipped = Vec2 { x: -0.5, y: -0.25 };
+        assert!((jerk_of(still, flipped, 0.01) - 100.0).abs() < 1e-3);
+
+        // A frozen clock cannot divide.
+        assert_eq!(jerk_of(still, flipped, 0.0), 0.0);
+    }
+
+    #[test]
+    fn a_filtered_rate_keeps_a_step_and_drops_a_frame_s_flip() {
+        // A rate that flips sign every frame shrinks toward zero: the wish flip going away.
+        let mut value = 0.0_f32;
+        for _ in 0..100 {
+            value = smoothed(value, 0.05, 0.01, RATE_SMOOTHING_SECONDS);
+            value = smoothed(value, -0.05, 0.01, RATE_SMOOTHING_SECONDS);
+        }
+        assert!(value.abs() < 0.005, "{value}");
+
+        // A sustained rate is still there a few time constants later, so the hold keeps its real D term.
+        let mut value = 0.0_f32;
+        for _ in 0..50 {
+            value = smoothed(value, 0.05, 0.01, RATE_SMOOTHING_SECONDS);
+        }
+        assert!(value > 0.045, "{value}");
+
+        // A frozen clock and a zero time constant pass the reading through; a non-finite one is refused.
+        assert_eq!(smoothed(0.0, 0.05, 0.0, RATE_SMOOTHING_SECONDS), 0.05);
+        assert_eq!(smoothed(0.0, 0.05, 0.01, 0.0), 0.05);
+        assert_eq!(smoothed(0.3, f32::NAN, 0.01, RATE_SMOOTHING_SECONDS), 0.3);
+    }
 
     #[test]
     fn the_stance_hold_lowers_a_risen_hull_and_pushes_the_low_end_up() {
