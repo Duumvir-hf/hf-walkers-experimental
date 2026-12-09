@@ -2326,6 +2326,54 @@ the next log still loses the pair, the levers are, in order: `spawn_clearance` *
 both pairs lower, giving the couple room), `pitch_gain`/`pitch_rate_gain` **down** (0.6/1.5 - the couple is
 over-geared for a long beam), or longer legs. The medium rig needs none of it.
 
+### The legs shook while clamped, and the overlay was eating the frame (2026-12-09, 06:56 log)
+
+User: *"I'm getting an extreme amount of lag, presumably from logging. Second, `walkersmall2biglegs2`'s
+heavy legs are constantly shaking while they're supposed to be clamped, and thus they constantly shake the
+ship, which leads to g-force blackout."*
+
+**The lag is the overlay, and it is frame-scale.** `overlay::terrain` walked **every body in the world**
+(`battle::for_each_body`) and then did four to five `mem::readable` guards per body, every HUD frame, to
+find the ground bricks - and `mem::readable` is a `VirtualQuery` syscall. On a landscape with thousands of
+bodies that is tens of thousands of syscalls per frame. The bricks do not move inside a battle, so the list
+is now **taken once per battle** (the markers stop with the trot, which is what re-arms it) and the
+per-frame pass is a filter over a cached `Vec<Brick>` plus the handful of bricks in range.
+
+**The shaking is the pitch hold throwing a limb.** The frame lines show it in two numbers:
+
+```
+t=1.0  standing  pitch 1.3  rise -2.0  | front legs: hold +18.0  wish 18 units above the foot  err 17.9
+t=1.5  standing  pitch 1.4  rise -1.2  | front legs: hold -11.6  REACH
+t=2.0  standing  pitch 1.3  rise -1.3  | front legs: hold +17.8
+t=2.6  standing  pitch 1.5  rise -1.1  | front legs: hold -12.0  REACH
+```
+
+The hull is barely pitching (1.3-1.5 degrees) and the front pair's wish is slammed 18 units above its
+foot one half-second and 12 below the next. The lever is `hip_x - hull_x` = **54 units** on this rig, so
+the D term (`pitch_rate_gain 3.0`) on a 5 deg/s rock asks for `0.33 rad x 54` = 18 units of *offset* - and
+a hold offset is a **displacement**: the pin turns it into hull motion, so the hull is being told to move
+18 units at that end, twice a second. That is the shake, and the game reads it as g-force.
+
+Two fixes:
+
+* **`HOLD_OFFSET_LIMIT` (0.15 of the leg)**: the holds may not throw a stance's foot wish further than
+  15 % of the leg from its plant. A wider lever just means a smaller angular correction on that rig, which
+  is the truth of it: a 54-unit lever on a 47.5-unit leg cannot deliver a 20-degree rotation.
+* **The idle lock has hysteresis and engages on stillness, not on a pose.** It used to require the pose to
+  be *inside* 2 degrees and 1 unit, and require that continuously - and this rig sat at `rise -1.1..-1.3`,
+  so it **never locked at all**: the servos kept driving a rocking hull, and the lock/motor change added
+  its own chatter each time the pose crossed a threshold. It now latches after 0.5 s of the hull being
+  **still** (0.5 u/s, 0.1 rad/s - a trot that has stopped moving is a trot to clamp, whatever angle it
+  stopped at) and releases only when the pose is 8 degrees / 3 units out or the key is pressed.
+
+147 tests, DLL `DD309222...F518F421A` (624 128 B). Shipped config unchanged from patch #5.
+
+Watch in the next log: the frame rate with `draw_targets: true` (it should be normal again - if it is
+not, set `verbose_logging: false` and say so, the frame line is the only other per-second cost), and a
+standing trot should show `hold +0.0` on every leg with `j1`/`j2` *not moving* for seconds at a time once
+the lock latches. If the shake persists while standing, the numbers to send are `hold`, `rise` and `pitch`
+over four consecutive frames.
+
 ## Damage and failure
 Legs are ordinary damageable parts.
 A destroyed thigh/calf breaks its chain; the controller drops that chain and keeps the rest walking,

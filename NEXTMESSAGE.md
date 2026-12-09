@@ -1,7 +1,43 @@
-# hf_walkers — patch #5 is BUILT, awaiting the play check (2026-12-08, after the 14:21 log)
+# hf_walkers — patch #6 is BUILT, awaiting the play check (2026-12-09, after the 06:56 log)
 
-**State: one build installed, not played. Read the last five `###` of `docs/PHASE4-GAIT.md` (the
+**State: one build installed, not played. Read the last six `###` of `docs/PHASE4-GAIT.md` (the
 authority) first; this file is the resume note.** `AGENTS.md` is stale on purpose.
+
+## 06:56 log: lag + shaking
+
+**Lag = the overlay, not the log.** `overlay::terrain` walked every body in the world with 4-5
+`mem::readable` (= `VirtualQuery`) per body **every HUD frame**. Now cached once per battle (the marker
+stream re-arms it when a trot stops) and filtered per frame. Second suspect if it persists:
+`verbose_logging` (the frame line is ~1.5 KB at 2 Hz).
+
+**Shaking = the pitch hold throwing a limb.** `walkersmall2biglegs2` hips 107 apart, lever
+`hip_x - hull_x` = 54, D term 3.0 on a 5 deg/s rock -> 0.33 rad x 54 = **18-unit** wish offset, slamming
++18 / -12 twice a second while the hull stood still; a hold offset is a *displacement*, so the pin moved
+the hull 18 units at that end. Plus the idle lock **never engaged** (it required `|rise| <= 1` and this rig
+sits at -1.1..-1.3), so the servos never stopped and the lock/motor change chattered.
+
+Fixed: `HOLD_OFFSET_LIMIT` 0.15 of the leg on the whole hold; idle lock now latches on **0.5 s of
+stillness** (0.5 u/s, 0.1 rad/s) and releases at 8 deg / 3 units or on a key press.
+
+DLL `DD30922292A240B02EF29EDD51CE84734F7D46A4C612EF094C1777FF518F421A` (624 128 B), 147 tests, in
+`release\Modloader\mods\` + `163 Highfleet\Modloader\mods\`, **not committed yet at the time of writing**.
+Config unchanged (stride 14, stance_pull 7.7, pitch_bias 0.1, support_release 0.25, reference terrain).
+
+## What the next log has to answer
+
+1. Frame rate normal with `draw_targets: true`? If not: `verbose_logging: false`, and report.
+2. Standing trot: `hold +0.0` on every leg and `j1`/`j2` static for seconds (lock latched), no shake.
+3. Walking: does the `HOLD_OFFSET_LIMIT` cap show as more ` REACH`, and is the tilt still tolerable?
+4. The wide rig's leading pair out of reach: still the open item (geometry; see the 14:21 section for the
+   levers: `spawn_clearance` down, `pitch_gain`/`pitch_rate_gain` down, or longer legs).
+
+## Open, in order
+
+1. Tilted arming (place the hull at the feet line) - offered to the user, not implemented; it is the real
+   fix for the 146-unit `Seva_walker` hull, needs a 55-body rotation write at arming.
+2. `pitch_rate_gain` 3.0 -> 1.5 if the couple still rocks while walking.
+3. Wide-rig articulation (spawn_clearance / gains / leg length).
+
 
 ## 14:21 log: medium rig GOOD, `walkersmall2biglegs2` BAD
 
