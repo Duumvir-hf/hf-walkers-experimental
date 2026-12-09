@@ -2454,6 +2454,88 @@ what you see is not that overlay and I need to know what it looks like. And a st
 `j1`/`j2` frozen *and* `peak` small; if `peak` still spikes while clamped, the brake is not the whole
 story.
 
+### The blackout does not read speed, it reads the hull's acceleration (2026-12-09, after the 07:20 log)
+
+The level was read straight out of the game and it settles the question, without a bisect and without a
+launch. From `Highfleetcracked_2026-12-09_07-20-10.log` (the standing big-leg rig, 23 frame lines):
+
+```
+peak 140761 u/s vpeak ... blackout 0.00     <- the arming teleport
+peak 9      u/s vpeak ... blackout 0.25
+peak 10     u/s vpeak ... blackout 0.50
+peak 8      u/s vpeak ... blackout 0.76
+peak 8      u/s vpeak ... blackout 1.00     <- and it never leaves the ceiling again
+... 16 more lines, peak 3-9 u/s, blackout 1.00
+```
+
+`0 -> 1.00` in exactly 2.0 s is a net fill of **0.5 per second**, which is the gain term *saturated*
+(`0.02 * 50 - 0.5`); a hull moving at 3-9 u/s cannot do that, so the number the game is fed is not the
+one `peak` measures.
+
+**It is the frame-over-frame change of the hull's own velocity.** Steam 1.163, `combatEvents`:
+
+```
+0x14029aac1  movss xmm9, [rdi+0x1854]        ; the hull's velocity, x      (creature+0x1854)
+0x14029aace  subss xmm0, [0x147fc68f8]       ; - the value stored last frame
+0x14029aad6  movss xmm1, [rdi+0x1858]        ; the hull's velocity, y
+0x14029aade  subss xmm1, [0x147fc68fc]       ; - the value stored last frame
+0x14029aae6  mulss xmm1, xmm1 / mulss xmm0, xmm0 / addss / sqrtss
+0x14029ab0b  divss xmm0, xmm8                ; / the frame length = the "speed"
+0x14029ab29  mulss xmm0, xmm0                ;  ^ the 42 bytes `highfleet-qol` replaces
+0x14029ab2d  divss xmm0, 800000.0
+0x14029ab35  minss xmm0, 0.02
+0x14029ab3d  addss xmm0, [0x143a11934]       ; + the level (breathAcceleration_)
+0x14029ab45  mulss xmm8, 0.5                 ; - decay * dt
+0x14029ab4e  subss xmm0, xmm8
+0x14029ab53  comiss / jbe / minss ...        ; clamp 0..1
+0x14029ab64  movss [0x143a11934], xmm1       ; store, then a second global gets `1 - level`
+```
+
+and the two velocity fields come from the frame part: `Creature_CalculateStats 0x14007fcf0` copies
+`[r15+0x130]` (the hull `Body`'s velocity, `0x130/0x134` in `highfleet-rs`, and `+0x13c` its angular
+velocity) into `creature+0x1854/0x1858/0x185c` on every call. `r15` is `0x140048fc0(creature)`, the
+outermost part above the frames, i.e. the hull.
+
+So the gain is `a^2 / 800000` and it beats the `0.5`/s decay at **a = 89.4 units/s^2**, which at
+100 fps (`Config.ini` `CORE_FRAMERATE=100`) is a velocity **change of 0.89 units/s in one frame** - not
+89 u/s of speed. Everything in the two sections above that reasoned about a speed threshold was
+reasoning about the wrong quantity; the hull is 10-30 times over the real one.
+
+**What that means for the gait.** A hull standing on four pinned feet has a body velocity that is
+re-made every frame: `hold_body` zeroes each planted calf's velocity (the log's `foot ... v (0.4, -0.5)`
+is the velocity the *step* leaves on it: ~50 u/s), the pin teleports it back inside 0.5 units, and the
+joints shove the reaction into the frame. The leg's momentum change is `m_calf` times tens of u/s, and
+the hull's share of it is a couple of u/s per frame - hence `vpeak` 3-5 with `v` ~0 at the sample
+instants, a speedometer that flashes, and a blackout pinned at its ceiling. Medium legs are light
+enough that their share stays under 0.89; the big-leg rigs are not. This also explains why the earlier
+`PIN_MAX_STEP` 1.0 -> 0.5 change did nothing: the teleport's size is not the input, the **velocity
+step** is.
+
+Two changes:
+
+* **`jerk N u/s2` on the frame line**: the largest `|v - v_prev| / dt` of the hull since the last line,
+  i.e. exactly the game's number (`walk::jerk_of`). `blackout` above 0 needs `jerk` above 89; if `jerk`
+  stays under 89 and the level still fills, the level is being written by something else and that is
+  the next thing to chase.
+* **`gait.stance_freeze`** (new, default `true` = today's behaviour): `false` keeps the pin teleport but
+  drops the per-frame velocity zeroing, in both the grip and the capture path. That is the cheapest
+  A/B of the mechanism, and it is config-only.
+
+The bisect, now with a number that answers it in one line each (all edits in
+`163 Highfleet\Modloader\config\walkers.json`, no rebuild):
+
+| # | change | if `jerk` drops and `blackout` decays, the velocity step comes from |
+|---|---|---|
+| 1 | `stance_freeze: false` (only) | `hold_body` - the freeze (the pin keeps the foot where it is on its own) |
+| 2 | `stance_freeze: false` **and** `stance_pin: false` | the grip as a whole: then the motors/struts are next |
+| 3 | `stance_pin: false` (only) | the teleport, with the freeze still running |
+| 4 | `gait.enabled: false` | the gait at all (legs deploy, nothing drives them) |
+
+Watch in the next log: **`jerk` while standing and while walking.** Under ~89 the screen should stay
+clear; 150-500 with `blackout 1.00` confirms the mechanism and names the row above that fixed it. And
+`vpeak` twice `jerk`-related sanity: a hull whose velocity stays under 3 u/s but whose `jerk` is 300 is
+buzzing, not travelling.
+
 ## Damage and failure
 Legs are ordinary damageable parts.
 A destroyed thigh/calf breaks its chain; the controller drops that chain and keeps the rest walking,

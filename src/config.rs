@@ -57,6 +57,7 @@
 //!     "stance_pull": 13.2,
 //!     "stance_lift": 0.0,
 //!     "stance_pin": true,
+//!     "stance_freeze": true,
 //!     "height_gain": 0.6,
 //!     "height_rate_gain": 1.0,
 //!     "max_rise": 3.0,
@@ -111,7 +112,8 @@
 //!   its plant over one stance (the stroke: the hull moves the other way; it scales with the leg and
 //!   `duty * stride` makes one stance advance the hull one stride per cycle), `stance_lift` is an
 //!   optional vertical squat (`0` is the default: raising the wish lowers the hull), `stance_pin`
-//!   teleports the foot back onto its plant every frame, `height_gain`/`pitch_gain` are the two
+//!   teleports the foot back onto its plant every frame, `stance_freeze` zeroes that foot's b2
+//!   velocity every frame as well, `height_gain`/`pitch_gain` are the two
 //!   stance holds (the hull's gap above the ground and its angle since arming, both through where a
 //!   stance leg wants its foot), `pitch_rate_gain` adds the hull's rate of pitch to that hold,
 //!   `height_rate_gain` adds its rate of rise, and
@@ -461,6 +463,16 @@ pub(crate) struct Gait {
     ///
     /// The velocity freeze alone only damps the creep; the pin is the hard clamp.
     pub(crate) stance_pin: bool,
+    /// Zero a planted foot's b2 velocity every frame, the other half of [`Self::stance_pin`].
+    ///
+    /// The freeze removes the whole velocity the step left on the foot, so on a heavy leg it is a
+    /// per-frame velocity step of tens of units per second, and the reaction lands on the hull.
+    /// The game reads exactly that: its G-force blackout is fed the **change** of the hull's velocity
+    /// per frame, divided by the frame length (`combatEvents` differences `creature+0x1854`, which
+    /// `Creature_CalculateStats` copies from the frame part's `+0x130`), and its gain beats its decay
+    /// above ~89 units per second squared - a velocity change of 0.9 units per second at 100 fps.
+    /// `false` keeps the pin teleport and leaves the foot's velocity alone.
+    pub(crate) stance_freeze: bool,
     /// How strongly a stance leg's target rises when the hull has dropped below its arming height.
     ///
     /// In game units of target height per unit of hull height error. The stroke drags the hull up as
@@ -573,6 +585,7 @@ impl Default for Gait {
             stance_pull: 13.2,
             stance_lift: 0.0,
             stance_pin: true,
+            stance_freeze: true,
             height_gain: 0.6,
             height_rate_gain: 0.0,
             max_rise: 3.0,

@@ -205,6 +205,12 @@ struct Walk {
     /// but shows on anything that reads velocity - the in-battle speedometer was flashing `x` / `x+5`
     /// km/h while the displacement stayed in the tens (2026-12-09).
     peak_velocity: f32,
+    /// The hull's velocity on the previous frame, and the largest **change** of it per frame since the
+    /// last line, divided by that frame, in units per second squared.
+    ///
+    /// This is the number the game's G-force blackout actually consumes; see [`jerk_of`].
+    last_velocity: Vec2,
+    peak_jerk: f32,
     /// The longest frame since the last line, in game seconds: a hitch is what lets the blackout level
     /// fill even when the hull is slow, because its accumulation is scaled by the frame time.
     peak_dt: f32,
@@ -411,9 +417,8 @@ pub(crate) fn tick(config: &'static config::Config, dt: f32) {
     // above the ground under the hull, so a slope is followed rather than fought. `rise` is positive
     // when the hull is *higher* than it armed, which is the sign `stance_correction` expects.
     let hull = crate::battle::creature_world_point(walk.creature);
-    // The game's own G-force blackout is fed `distance moved since the previous frame / frame length`,
-    // once per frame, so that is the number a shaking hull shows up in: keep the largest since the last
-    // frame line. 89 u/s is where the vanilla gain beats its decay (see `gait::PIN_MAX_STEP`).
+    // How far the hull's own position moved in one frame, as a speed. Kept because it is the honest
+    // measure of how fast the ship is really travelling (the `moved` tail is the same number averaged).
     if let Some(point) = hull {
         let step = (point.x - walk.last_x).hypot(point.y - walk.last_y);
         if dt > 0.0 && step.is_finite() {
@@ -435,7 +440,12 @@ pub(crate) fn tick(config: &'static config::Config, dt: f32) {
     let speed = velocity.x.hypot(velocity.y);
     if speed.is_finite() {
         walk.peak_velocity = walk.peak_velocity.max(speed);
+        let jerk = jerk_of(walk.last_velocity, velocity, dt);
+        if jerk.is_finite() {
+            walk.peak_jerk = walk.peak_jerk.max(jerk);
+        }
     }
+    walk.last_velocity = velocity;
     let mut balance = Balance {
         rise: hull.map_or(0.0, |point| {
             let ground = gait::ground_under(point.x);
@@ -605,6 +615,7 @@ pub(crate) fn tick(config: &'static config::Config, dt: f32) {
         walk.last_log = walk.elapsed;
         walk.peak_speed = 0.0;
         walk.peak_velocity = 0.0;
+        walk.peak_jerk = 0.0;
         walk.peak_dt = 0.0;
     }
 
@@ -792,6 +803,24 @@ fn hull_velocity(creature: usize) -> Option<Vec2> {
     }
 
     gait::body_velocity(frame)
+}
+
+/// The hull's acceleration over one frame, in game units per second squared.
+///
+/// This is exactly what the game's G-force blackout is fed: `combatEvents` differences
+/// `creature+0x1854` against the value it stored on the previous frame, takes the length of that
+/// difference and divides by the frame length (`0x14029aac1`..`0x14029ab0b` on Steam 1.163, and
+/// `Creature_CalculateStats` copies `+0x1854` from the frame part's `+0x130`, the body's velocity).
+/// The vanilla gain is `min(a^2 / 800000, 0.02)` per frame against a `0.5`/s decay, so it wins above
+/// `a = sqrt(0.01 * 800000) = 89.4` units/s^2 - at 100 fps a velocity **change** of just 0.89 units/s
+/// per frame. A hull whose velocity buzzes by a couple of units every frame therefore reads as a
+/// permanent heavy manoeuvre, whatever its speed shows.
+fn jerk_of(previous: Vec2, now: Vec2, dt: f32) -> f32 {
+    if !(dt > 0.0) {
+        return 0.0;
+    }
+
+    (now.x - previous.x).hypot(now.y - previous.y) / dt
 }
 
 /// A solved pose after the movement cone, with the requests it came from (for the log).
@@ -2019,7 +2048,9 @@ fn drive(
         if settings.stance_pin {
             gait::pin_foot(leg.assembly.calf, leg.ik.foot_shift, leg.plant);
         }
-        gait::hold_body(leg.assembly.calf);
+        if settings.stance_freeze {
+            gait::hold_body(leg.assembly.calf);
+        }
         report.foot = gait::foot_world(leg.assembly.calf, leg.ik.foot_shift).unwrap_or(report.foot);
         report.error = gait::distance(report.foot, target);
     } else if capture {
@@ -2028,7 +2059,9 @@ fn drive(
             y: ground_here,
         };
         gait::pin_foot(leg.assembly.calf, leg.ik.foot_shift, at);
-        gait::hold_body(leg.assembly.calf);
+        if settings.stance_freeze {
+            gait::hold_body(leg.assembly.calf);
+        }
         report.clamped = true;
         report.foot = gait::foot_world(leg.assembly.calf, leg.ik.foot_shift).unwrap_or(report.foot);
         report.error = gait::distance(report.foot, target);
@@ -2174,6 +2207,8 @@ fn arm(creature: usize, settings: &config::Gait) -> Option<Walk> {
         last_y: 0.0,
         peak_speed: 0.0,
         peak_velocity: 0.0,
+        last_velocity: Vec2 { x: 0.0, y: 0.0 },
+        peak_jerk: 0.0,
         peak_dt: 0.0,
         elapsed: 0.0,
         last_log: 0.0,
@@ -2564,12 +2599,13 @@ fn log_frame(walk: &Walk, report: &[Report], held: Option<f32>) {
     line.push_str(&format!(
         " | hull ({hull_x:.1}, {hull_y:.1}) v ({:.1}, {:.1}) angle {hull_angle:.1} pitch \
          {pitch:.1} tilt {tilt:.1} rise {:.1} ground {ground:.1} moved {moved:.1} couple {couple:.1} \
-         peak {:.0} u/s vpeak {:.0} u/s dtmax {:.3} s blackout {:.2}",
+         peak {:.0} u/s vpeak {:.0} u/s jerk {:.0} u/s2 dtmax {:.3} s blackout {:.2}",
         velocity.x,
         velocity.y,
         rise,
         walk.peak_speed,
         walk.peak_velocity,
+        walk.peak_jerk,
         walk.peak_dt,
         blackout_level(),
     ));
@@ -2645,6 +2681,28 @@ fn complaint(message: &'static str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_steady_velocity_is_no_jerk_and_a_flip_is_a_hundred_units_per_second_squared() {
+        let still = Vec2 { x: 0.5, y: -0.25 };
+
+        // A hull that keeps its velocity frame after frame reads as zero acceleration, whatever it is
+        // doing - which is why a slow gait never darkened the screen before the pin was touched.
+        assert_eq!(jerk_of(still, still, 0.01), 0.0);
+
+        // At 100 fps one unit per second of change in one frame is exactly 100 units/s^2, over the
+        // 89.4 the vanilla gain needs to beat its decay.
+        let flipped = Vec2 { x: -0.5, y: -0.25 };
+        assert!((jerk_of(still, flipped, 0.01) - 100.0).abs() < 1e-3);
+
+        // A frozen clock cannot divide, and the value is only ever used for a log.
+        assert_eq!(jerk_of(still, flipped, 0.0), 0.0);
+    }
+
+    #[test]
+    fn the_stance_freeze_is_on_by_default_so_an_old_config_walks_the_same() {
+        assert!(config::Gait::default().stance_freeze);
+    }
 
     #[test]
     fn the_stance_hold_lowers_a_risen_hull_and_pushes_the_low_end_up() {
