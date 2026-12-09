@@ -1,7 +1,62 @@
-# hf_walkers — patch #7 is BUILT, awaiting the play check (2026-12-09, after the 07:08 log)
+# hf_walkers — patch #8 is BUILT, awaiting the play check (2026-12-09, after the 07:15 log)
 
-**State: one build installed, not played. Read the last seven `###` of `docs/PHASE4-GAIT.md` (the
+**State: one build installed, not played. Read the last eight `###` of `docs/PHASE4-GAIT.md` (the
 authority) first; this file is the resume note.** `AGENTS.md` is stale on purpose.
+
+## User decisions this round
+
+* **The G-force blackout stays ON** (his qol key). My attempt to switch it off was reverted; the file that
+  broke it is explained below. Never edit another mod's config again without being asked.
+* **Speed is settled**: "people are happy with walking being as fast as it is". No speed work, and
+  `stride`/`stance_pull` are not to be raised again.
+* *"querying the legs every frame"* is welcome if it kills the shake.
+
+## The qol edit (my mistake, reverted)
+
+`Set-Content -Encoding UTF8` (PowerShell 5.1) writes a **BOM**; qol's parser rejected the whole file, so
+it silently fell back to its defaults (blackout `true`) and ignored every other key. `qol.json` is restored
+byte for byte from `qol.json.before-walker-blackout` (sha256 `2064450B...39424C`). **Use the `edit`/`write`
+tools, or `[System.IO.File]::WriteAllText` with `UTF8Encoding($false)`, never `Set-Content -Encoding UTF8`,
+for any JSON the game reads.**
+
+## What `peak` measured
+
+67 frame lines of the big-leg rig: steady state **1-22 u/s** per-frame hull speed; the only >89 u/s events
+are the arming/spawn teleports (141k and 44k u/s, `shift_creature` by 2060 and 1068 units in one frame).
+So the hull is **not** moving fast enough to fill qol's overlay by displacement - the level needs >~89 u/s
+against a 0.5/s decay.
+
+## Patch #8
+
+* **The idle clamp gets a brake** (`speed 0`, full torque) instead of `(0, 0)`: `IDLE_LOCK` is a +-2.9 deg
+  window, so a heavy leg with *no torque* could rattle from stop to stop at the physics rate - "constantly
+  shaking while supposed to be clamped".
+* **The PD damping reads the bodies' angular velocities** (`body_angular_velocity` of thigh and calf)
+  instead of differencing angles over `dt`, which divided the frame's quantisation by the frame's length.
+* The frame tail now ends `peak N u/s dtmax S blackout L`, L read from `breathAcceleration_`
+  (`0x1_43a1_1934`, the global qol's own module names). A hitch is the other way that level fills.
+
+DLL `602F5F395A1C9731ADF684DD239C02DF2D32C2B26730E60B81CB2D3C54BFA389` (624 640 B), 147 tests, in
+`release\Modloader\mods\` + `163 Highfleet\Modloader\mods\`. Shipped config unchanged; installed config
+unchanged (stride 14, stance_pull 7.7, pitch_bias 0.1, release 0.25, terrain reference).
+
+## What the next log has to answer
+
+1. `blackout` while idling and while walking. High with `peak` in the tens and `dtmax` small = the overlay
+   is held by something outside this mod's hull motion (next: read the value the game feeds it, i.e.
+   `combatEvents`' hull speed). Low while the screen still darkens = what he sees is not that overlay and
+   the symptom needs describing.
+2. Standing trot: `j1`/`j2` frozen *and* `peak` small. If `peak` still spikes while clamped, the brake is
+   not the whole story.
+3. Ignore `peak` on the first frame line after an arming: that is the teleport.
+
+## Open, in order
+
+1. The blackout question above (patch #8's instrument).
+2. Tilted arming (place the hull at the feet line) - offered, not implemented; the real fix for the
+   146-unit `Seva_walker` hull (needs a 55-body rotation write at arming).
+3. Wide-rig articulation (`spawn_clearance` down / gains down / longer legs).
+
 
 ## The blackout is qol's, not this mod's
 

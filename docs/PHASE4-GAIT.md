@@ -2411,6 +2411,49 @@ noise floor and nothing in the game can read it as g. If `peak` is high while st
 finding which actuator does it - pin, strut sync, or the idle lock's limit stops - and the numbers to send
 are `peak` together with `hold`, `rise` and `clr` on all four legs.
 
+### The clamp had no torque at all, and the damping was differenced noise (2026-12-09, after the 07:15 log)
+
+User: *"i turned the blackout on for a reason. revert the config back ... large leg blackout is still
+present. both while idling, and while moving."* and *"i think you'd be best with querying the legs every
+frame. if it means fixing the shaking, then I'm happy."*
+
+**The qol edit was mine and it was wrong: restored, byte for byte.** `Set-Content -Encoding UTF8` in
+PowerShell 5.1 writes a **BOM**, qol's parser rejected the whole file, qol fell back to its defaults -
+which have `enable_g_force_blackout: true` - so the key looked inert and the rest of the file was ignored
+too. `qol.json` is back from `qol.json.before-walker-blackout` (sha256
+`2064450B...39424C`, first byte `{`, blackout `true`). The blackout is his and it stays.
+
+**What `peak` measured, over 67 frame lines (33 s) of the big-leg rig:** 1-22 u/s, with two exceptions at
+141k and 44k u/s that are the **arming and spawn teleports** (`shift_creature` by 2060 and 1068 units in
+one frame). So the hull's per-frame motion in steady state is an order of magnitude **below** the ~89 u/s
+the blackout gain needs to beat its 0.5/s decay. Whatever fills the overlay, it is not a shaking hull at
+those speeds - so the frame line now also prints the overlay's own level and the longest frame:
+`peak N u/s dtmax S blackout L` (the level is `breathAcceleration_` at `0x1_43a1_1934`, the global qol
+names in its own module; a *hitch* is the other way that level can fill, since the accumulation is scaled
+by the frame time).
+
+**The clamped leg had no torque at all.** `IDLE_LOCK` is a +-2.9 degree revolute window and the idle
+branch set both motors to `(0, 0)` - no speed *and no torque* - so a heavy leg could rattle from one hard
+stop to the other at the physics rate with nothing damping it. That is "constantly shaking while
+supposed to be clamped", and it is now a **brake** (`speed 0`, full motor torque): the limits still hold
+the pose and the brake kills the motion.
+
+**The damping term was differenced noise.** The PD's `omega1`/`omega2` were `(angle - last_angle) / dt`,
+i.e. the real rate plus the frame's quantisation divided by its own length. They are now **read** from the
+bodies every frame (`body_angular_velocity` of the thigh and the calf; their difference is exactly the
+knee's relative speed), so a heavy leg is damped by what it is actually doing.
+
+147 tests, DLL `602F5F39...54BFA389` (624 640 B). Shipped config unchanged. **Speed is settled by user
+decision (2026-12-09): "people are happy with walking being as fast as it is" - no speed work, and
+`stride`/`stance_pull` are not to be raised again.**
+
+Watch in the next log: `blackout` while idling and while walking - if it is high with `peak` in the tens
+and `dtmax` short, the overlay is being held by something outside this mod's hull motion and the next step
+is reading the value the game feeds it, not guessing. If it is low while the screen still darkens, then
+what you see is not that overlay and I need to know what it looks like. And a standing trot should show
+`j1`/`j2` frozen *and* `peak` small; if `peak` still spikes while clamped, the brake is not the whole
+story.
+
 ## Damage and failure
 Legs are ordinary damageable parts.
 A destroyed thigh/calf breaks its chain; the controller drops that chain and keeps the rest walking,
