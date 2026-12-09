@@ -2710,6 +2710,34 @@ plant sits *after* the first stance (the hull moved 1.7 in x and sank 2.7 while 
 `torque_scale` - in `foot` mode the motors carry what the pin used to fake, and the old "12/4 changes
 nothing" test ran with the pin on, so it proved nothing.
 
+### The same walk, scaled: every duration and joint rate now follows the leg (`Pace`, 2026-12-09 13:20)
+
+Back on the `de55ed5` base (the pin, which is the actuator that works) the wish jitter is gone - the user
+confirms it - and the remaining complaint is that the **big legs behave nothing like the small ones**:
+*"give the same exact stats to the big legs ... same stride distance (but 2x slower), same stance, same
+clamp logic, knee bending"*.
+
+The distances were already scaled (`stride`, `stance_pull`, `lift`, the grip band, `foot_capture`), but the
+**time** was not. A 47.5-unit leg (scale 1.98) took the same 4-second cycle as the 24-unit rig, so its foot
+covered twice the distance in the same time: twice the foot speed, twice the angle swept per second, every
+gain acting twice as hard. `Pace` now scales what the config writes for the *left* rig to the rig in front
+of it:
+
+* `Pace::seconds` (`x * leg_scale`): the cycle (`period`), the stroke's rate (`stance_seconds`) and the
+  hip's release ramp. The big rig's 4 s cycle becomes 7.9 s, which is the "2x slower" that makes the
+  *foot speed* equal on both.
+* `Pace::rate` (`/ leg_scale`): `servo_gain` and the `servo_speed` cap, so a longer limb sweeps a smaller
+  angle to cover the same foot distance.
+
+Not scaled, deliberately: `torque_scale` (a force, not a length - the config's lever), `strut_hz` (a
+spring's own frequency, and the value is already tuned), and the frame-derived time constants
+(`RATE_SMOOTHING_SECONDS`, `IDLE_SETTLE_SECONDS`), which measure the game's frame, not the rig.
+The frame line ends with `jerk`, the blackout's own input, so a rig that still buzzes says so in numbers.
+
+Watch in the next log: the `trot armed` line prints the **effective** period (7.9 s on a 47-unit rig, 4.0
+on the small one), and the big rig's `moved` should now advance at about the small rig's speed with the
+same stride/plant geometry - same look, half the pace.
+
 ## Damage and failure
 Legs are ordinary damageable parts.
 A destroyed thigh/calf breaks its chain; the controller drops that chain and keeps the rest walking,

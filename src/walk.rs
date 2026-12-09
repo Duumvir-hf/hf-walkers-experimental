@@ -77,7 +77,7 @@ const KNEE_FOLD: f32 = 140.0;
 /// How far the knee may unfold from its arming pose, in degrees.
 ///
 /// The deployed pose is the L (the calf is 90 degrees from the thigh), so straight is 90 degrees away
-/// and this stops 15 short of it Р Р†Р вЂљРІР‚Сњ nearly straight, and still impossible to invert. The old movement
+/// and this stops 15 short of it Р В Р вЂ Р В РІР‚С™Р Р†Р вЂљРЎСљ nearly straight, and still impossible to invert. The old movement
 /// cone allowed `calf_out` 130, which is 40 degrees *past* straight; the knee inverts there and the leg
 /// snaps. `battle::limit_joint` writes this into the **joint** as well, so the aim cone in the config
 /// cannot loosen it: widening only `calf_out_degrees` past this value does nothing at all.
@@ -117,6 +117,40 @@ fn leg_scale(reach: f32) -> f32 {
         (reach / REFERENCE_REACH).clamp(0.5, 3.0)
     } else {
         1.0
+    }
+}
+
+/// The same gait at the same **foot speed**, whatever the leg's size.
+///
+/// `leg_scale` makes every *distance* proportional, but the cycle time and the joint rates were still
+/// written for the 24-unit rig: a 47.5-unit leg (scale 1.97) did its twice-as-long stride in the same
+/// 4-second cycle, so its foot travelled twice as fast and its joints swept twice the angle per second.
+/// Everything that rig did was therefore twice as violent as on the rig the values were tuned for, and
+/// the user reads that as the big legs being "fucked" while the small ones walk: *"give the same exact
+/// stats to the big legs ... same stride distance (but 2x slower), same stance, same clamp logic, knee
+/// bending"* (2026-12-09). Holding the foot speed equal means the cycle, the release ramp and every
+/// per-second gain scale with the leg, and the servo's angular **rate** cap divides by it.
+#[derive(Clone, Copy, Debug)]
+struct Pace {
+    /// Lengths per gait: the leg's own `leg_scale`.
+    length: f32,
+}
+
+impl Pace {
+    fn of(reach: f32) -> Pace {
+        Pace {
+            length: leg_scale(reach),
+        }
+    }
+
+    /// A cycle time, release ramp or other duration, in the rig's own seconds.
+    fn seconds(self, value: f32) -> f32 {
+        value * self.length
+    }
+
+    /// A joint rate: the same *foot* speed over a longer limb is a slower angle.
+    fn rate(self, value: f32) -> f32 {
+        value / self.length
     }
 }
 
@@ -185,6 +219,8 @@ struct Leg {
 struct Walk {
     creature: usize,
     legs: Vec<Leg>,
+    /// The rig's own gait pace: every duration and joint rate below is the config value at this scale.
+    pace: Pace,
     /// Cycle position in `[0, 1)`.
     clock: f32,
     /// `+1` walks toward +x, `-1` toward -x.
@@ -400,7 +436,7 @@ pub(crate) fn tick(config: &'static config::Config, dt: f32) {
     // (`spawn_clearance`), and a step that starts then drags the hull while half of it has no support:
     // 2026-12-08, the first battle rolled -35 degrees and rose 10.7 units in 1.5 s that way.
     if running && walk.ready {
-        walk.clock += dt / settings.period.max(1e-3);
+        walk.clock += dt / walk.pace.seconds(settings.period).max(1e-3);
         if walk.clock >= 1.0 {
             walk.clock -= 1.0;
             // The cycle boundary is the one moment both legs are planted.
@@ -1374,7 +1410,7 @@ struct Balance {
 /// The stroke drives the hull by pulling at the feet, below the hull's centre: it drags the hull up as
 /// the targets slide away from their hips (2026-12-08: `+7.6` units in the first walking second) and
 /// rears it up at the leading end (`+23` degrees in two) until the trailing legs lose the ground. Both
-/// errors are corrected with the only lever a stance leg has Р Р†Р вЂљРІР‚Сњ where it wants its foot:
+/// errors are corrected with the only lever a stance leg has Р В Р вЂ Р В РІР‚С™Р Р†Р вЂљРЎСљ where it wants its foot:
 ///
 /// * a wish **above** the plant shortens the leg, so the hull is pulled back down onto its feet;
 /// * a wish **below** the plant lengthens it, so that end of the hull is pushed up.
@@ -1614,6 +1650,7 @@ fn drive(
     // Distances are lengths, so the ones the config writes in absolute units are scaled to this leg:
     // a 47-unit leg needs a 4-unit contact band, not the 2 units a 24-unit leg wants.
     let scale = leg_scale(leg.ik.l1 + leg.ik.l2);
+    let pace = Pace::of(leg.ik.l1 + leg.ik.l2);
     let grip = settings.stance_grip_gap * scale;
     let capture = settings.foot_capture * scale;
     let swing_lift = settings.lift * scale;
@@ -1795,7 +1832,7 @@ fn drive(
                 1.0
             };
             if on_anchor {
-                let stance_seconds = (duty * settings.period).max(1e-3);
+                let stance_seconds = pace.seconds(duty * settings.period).max(1e-3);
                 let span = settings.stance_pull * scale;
                 leg.slide = (leg.slide + span / stance_seconds * advance).min(span);
             } else {
@@ -1812,7 +1849,7 @@ fn drive(
             // The holds only work through a foot that is **on** the ground. A wish above or below the
             // plant is a length command: with the foot in the air it only folds or straightens the leg
             // (lifting the foot away from its plant) instead of moving the hull, and the arming frame
-            // has every foot a few units up while it settles Р Р†Р вЂљРІР‚Сњ 2026-12-08, first battle: the holds
+            // has every foot a few units up while it settles Р В Р вЂ Р В РІР‚С™Р Р†Р вЂљРЎСљ 2026-12-08, first battle: the holds
             // "corrected" a level hull, all four feet ended 1-5 units up, the hull rose 10.7 and
             // rolled -35 degrees in 1.5 s.
             let correction = if in_contact && !idle {
@@ -2035,18 +2072,25 @@ fn drive(
     if pushing {
         leg.support = 0.0;
     } else if settings.support_release_seconds > 0.0 && dt > 0.0 {
-        leg.support = support_ramp(leg.support, wanted, dt, settings.support_release_seconds);
+        leg.support = support_ramp(
+            leg.support,
+            wanted,
+            dt,
+            pace.seconds(settings.support_release_seconds),
+        );
     } else {
         leg.support = 1.0;
     }
     let hip_torque = torque * leg.support;
-    let hip_rate = settings.servo_gain * thigh - settings.servo_damping * omega1;
-    let knee_rate = settings.servo_gain * calf - settings.servo_damping * (omega2 - omega1);
+    let hip_rate = pace.rate(settings.servo_gain) * thigh - settings.servo_damping * omega1;
+    let knee_rate =
+        pace.rate(settings.servo_gain) * calf - settings.servo_damping * (omega2 - omega1);
+    let servo_speed = pace.rate(settings.servo_speed);
     if resting {
         // The wish creeps (see `REST_SPEED`), so the servo's error is a frame's worth and the motor
         // never has to shove the hull: no torque share, no special speed.
-        gait::drive_joint(leg.assembly.hip, hip_rate, hip_torque, settings.servo_speed);
-        gait::drive_joint(leg.assembly.knee, knee_rate, torque, settings.servo_speed);
+        gait::drive_joint(leg.assembly.hip, hip_rate, hip_torque, servo_speed);
+        gait::drive_joint(leg.assembly.knee, knee_rate, torque, servo_speed);
     } else if passive {
         // A stance with no terrain under its plant has nothing to push against; driving it toward
         // the plant only torques the hull around (the 16:44 log lifted it 12 units). Let it hang.
@@ -2060,8 +2104,8 @@ fn drive(
         // re-synced every frame (`gait::servo`), so a leg cannot droop under its own weight, and the
         // trot then never latched "every foot is on its plant" - 13:31 and 13:44 logs, four armings
         // each, two and one of them ever walking, with one pair 4-20 units above the bricks.
-        gait::drive_joint(leg.assembly.hip, hip_rate, hip_torque, settings.servo_speed);
-        gait::drive_joint(leg.assembly.knee, knee_rate, torque, settings.servo_speed);
+        gait::drive_joint(leg.assembly.hip, hip_rate, hip_torque, servo_speed);
+        gait::drive_joint(leg.assembly.knee, knee_rate, torque, servo_speed);
     } else if idle {
         // A limiter alone is a bounce. The clamped pose is a **narrow revolute window** (`IDLE_LOCK`,
         // +-2.9 degrees) with the motors off, so a heavy leg rattles from one stop to the other at the
@@ -2072,8 +2116,8 @@ fn drive(
         gait::set_motor(leg.assembly.hip, 0.0, torque);
         gait::set_motor(leg.assembly.knee, 0.0, torque);
     } else {
-        gait::drive_joint(leg.assembly.hip, hip_rate, hip_torque, settings.servo_speed);
-        gait::drive_joint(leg.assembly.knee, knee_rate, torque, settings.servo_speed);
+        gait::drive_joint(leg.assembly.hip, hip_rate, hip_torque, servo_speed);
+        gait::drive_joint(leg.assembly.knee, knee_rate, torque, servo_speed);
     }
 
     report.foot = gait::foot_world(leg.assembly.calf, leg.ik.foot_shift).unwrap_or_default();
@@ -2209,6 +2253,23 @@ fn arm(creature: usize, settings: &config::Gait) -> Option<Walk> {
         target: Vec2 { x: 0.0, y: 0.0 },
     };
     let forward = front_direction(&picked);
+    // The rig's pace: the mean leg size of the driven legs, so one gait value serves a 24-unit and a
+    // 47-unit rig at the same foot speed (see `Pace`).
+    let pace = {
+        let mut total = 0.0;
+        let mut count = 0.0;
+        for (assembly, _, _) in picked.iter() {
+            if let Some(ik) = gait::ik_model(*assembly) {
+                total += ik.l1 + ik.l2;
+                count += 1.0;
+            }
+        }
+        Pace::of(if count > 0.0 {
+            total / count
+        } else {
+            REFERENCE_REACH
+        })
+    };
     let legs = picked
         .into_iter()
         .map(|(assembly, offset, corner)| Leg {
@@ -2244,6 +2305,7 @@ fn arm(creature: usize, settings: &config::Gait) -> Option<Walk> {
     Some(Walk {
         creature,
         legs,
+        pace,
         clock: 0.0,
         direction: 1.0,
         forward,
@@ -2321,7 +2383,7 @@ fn take_models(walk: &mut Walk, settings: &config::Gait) -> bool {
         leg.rest_a2 = leg.last_a2;
         leg.knee_in = knee_inward(ik, hip, leg.rest_a1, leg.rest_a2);
         // Give the knee its own range instead of none: it may fold far (the swing and the stance fold
-        // it) but only 70 degrees towards straight Р Р†Р вЂљРІР‚Сњ the deployed pose is the L, so straight is 90
+        // it) but only 70 degrees towards straight Р В Р вЂ Р В РІР‚С™Р Р†Р вЂљРЎСљ the deployed pose is the L, so straight is 90
         // degrees away and the joint stops 20 short of it. Without this a pinned foot that the hull has
         // moved away from forces the leg past straight and the knee inverts (2026-12-08: -133 degrees
         // from arming, i.e. 43 past straight, and the leg snapped).
@@ -2681,7 +2743,7 @@ fn log_setup(walk: &Walk, settings: &config::Gait) {
          {:+.0} deg, reference {}), hips release in {:.2} s, keys {}/{} (vk {}/{})",
         walk.creature,
         settings.stride,
-        settings.period,
+        walk.pace.seconds(settings.period),
         settings.duty,
         settings.lift,
         if settings.stance_grip { "on" } else { "off" },
@@ -2772,6 +2834,23 @@ mod tests {
         assert_eq!(smoothed(0.0, 0.05, 0.0, RATE_SMOOTHING_SECONDS), 0.05);
         assert_eq!(smoothed(0.0, 0.05, 0.01, 0.0), 0.05);
         assert_eq!(smoothed(0.3, f32::NAN, 0.01, RATE_SMOOTHING_SECONDS), 0.3);
+    }
+
+    #[test]
+    fn a_long_leg_walks_the_same_walk_in_more_time_at_the_same_foot_speed() {
+        // The reference rig is 24 units of reach, so a 47.5-unit leg is 1.98x.
+        let small = Pace::of(24.0);
+        let big = Pace::of(47.5);
+
+        assert!((small.length - 1.0).abs() < 1e-3);
+        assert!((big.length - 1.979).abs() < 1e-2);
+
+        // The same 4-second cycle becomes 7.9 s, and the same 2 rad/s cap becomes 1.01 rad/s: the foot
+        // then moves at the same speed on both rigs, which is what "same stride, 2x slower" means.
+        assert!((big.seconds(4.0) - 7.9).abs() < 0.05);
+        assert!((big.rate(2.0) - 1.01).abs() < 0.01);
+        assert_eq!(small.seconds(4.0), 4.0);
+        assert_eq!(small.rate(2.0), 2.0);
     }
 
     #[test]
