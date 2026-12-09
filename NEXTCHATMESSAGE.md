@@ -1,64 +1,49 @@
-# hf_walkers — THE BLACKOUT IS AN ACCELERATION LIMIT. Resume note (2026-12-09, after the 07:20 log)
+# hf_walkers — THE BLACKOUT'S INPUT IS NOT WHAT WE MEASURE; THE WISH FLIP IS THE HOLDS' D TERMS. Resume note (2026-12-09, after the 11:43 log)
 
-**Read `docs/PHASE4-GAIT.md`'s last 3 `###` sections (the newest is *The blackout does not read speed, it
-reads the hull's acceleration*); this file is the resume. `AGENTS.md` is stale (user says it is for other
+**Read `docs/PHASE4-GAIT.md`'s last 3 `###` sections (the newest is *The wish flips every frame, and
+`jerk` says the hull does not*); this file is the resume. `AGENTS.md` is stale (user says it is for other
 people's LLMs), and its "too slow" section is settled: do not chase speed.**
 
 ## State
 
-* Branch `phase4-gait`, remote `experimental`. HEAD `35dc30e`-ish (`jerk` + `stance_freeze`); before it
-  `de55ed5` (`vpeak`), `02bb193` (brake + body-spin damping), `db7b626` (docs).
-* DLL `40F4FD21227541A94EE1BF2969DDEFC50512FCCCFBB75A63F25C98F0CD75DFA5` (626 176 B, 149 tests),
+* Branch `phase4-gait`, remote `experimental`. HEAD `…` (`gj`/`gv`/`bv` + filtered hold rates); before it
+  `218efa7` (`jerk` + `stance_freeze`), `de55ed5` (`vpeak`), `02bb193` (brake + body-spin damping).
+* DLL `7F3D58F9C765723E65C1CA0887535817A309DE003D46CE62DE9BF34ADD0C8F04` (626 688 B, 150 tests),
   installed in `release\Modloader\mods\` **and** `163 Highfleet\Modloader\mods\`. The installed
-  `walkers.json` has the new `gait.stance_freeze: true` (default = unchanged behaviour).
+  `walkers.json` has `gait.stance_freeze: true` (default = unchanged behaviour).
 * Test install: `AI funnies\163 Highfleet`. Logs `Modloader\logs\Highfleetcracked_<date>.log`.
 * Build: `cargo fmt; cargo test; cargo build --release`, copy the DLL to both places, `git push
   experimental HEAD:main`. Never touch the real Steam install.
 
 ## SOLVED (read this before re-deriving anything)
 
-**The G-force blackout is fed the hull's frame-over-frame *velocity change*, not its speed.** 1.163
-`combatEvents`, `0x14029aac1..0x14029ab0b`: `|hull_v - prev_hull_v| / dt`, where `hull_v` is
-`creature+0x1854/+0x1858`, copied every `Creature_CalculateStats` call (`0x14007ffbb`) from the frame
-`Body`'s `+0x130/+0x134`. Then `min(v²/800000, 0.02)` per vanilla frame against a `0.5`/s decay, clamped
-0..1, stored at `0x143a11934`. `highfleet-qol` replaces the 42 bytes from `0x14029ab29`.
+**The G-force blackout's input is `|Δv|/dt` where `v` is `creature+0x1854/+0x1858`**: `combatEvents`,
+`0x14029aac1..0x14029ab0b`, differences that pair against the value it stored the frame before, and
+`Creature_CalculateStats 0x14007ffbb` copies it from the frame `Body`'s `+0x130/+0x134`. Then
+`min(v²/800000, 0.02)` per vanilla frame against a `0.5`/s decay, clamped 0..1, stored at
+`0x143a11934`; `highfleet-qol` replaces the 42 bytes from `0x14029ab29` with a frame-time-independent
+version (saturated net fill = **+0.5/s**, which is what the logs show).
 
-* Threshold: **89.4 u/s²** = a velocity **change of 0.89 u/s per frame at 100 fps** (`Config.ini`
-  `CORE_FRAMERATE=100`). NOT 89 u/s of speed. Every earlier note in this repo that used a speed
-  threshold is wrong.
-* Proof: 07:20 log, `blackout` 0.00 -> 0.25 -> 0.50 -> 0.76 -> 1.00 in 2.0 s (= saturated net fill
-  `0.02*50-0.5`), then constant 1.00 for 10 s with `peak` 3-9 u/s and `v` ~0 at the samples.
-* `highfleet-qol`'s key stays **true** (user decision; never edit another mod's config again — a
-  previous session's `Set-Content -Encoding UTF8` BOM made qol reject the whole file).
+**But `jerk` (the frame body's b2 velocity change) reads 7-30 u/s² while `blackout` still fills**, so
+the number the overlay gets is NOT that. The build prints `gj`/`gv` (the game's own pair, via
+`walk::hull_game_velocity`) and `bv` (the frame `Body`'s `+0x130`). **Read those three on the next log
+first**: `gj` >= 126 with `jerk` ~20 means the difference lives in `bv`/`gv`; `gj` ~20 too means the
+accumulation is fed something else entirely (then check `0x147fc68f8/0x147fc68fc` and whether qol's
+site runs).
 
-## The mechanism the gait feeds it with
+Threshold if `gj` is the number: **89.4 u/s²** = a velocity **change of 0.89 u/s per frame at 100 fps**
+(`Config.ini` `CORE_FRAMERATE=100`), NOT 89 u/s of speed.
 
-A planted calf gets ~50 u/s from the step (log: `foot ... v (0.4, -0.5)` per frame), `hold_body` zeroes
-it (a velocity step of that size), the pin teleports it back <= 0.5 u, and the reaction goes into the
-hull through the joints: ~2 u/s per frame, i.e. 200-500 u/s². Medium legs are light enough to stay
-under; the big-leg rigs are not. `PIN_MAX_STEP` was irrelevant — the *step in velocity*, not the size of
-the teleport, is the input.
+`highfleet-qol`'s key stays **true** (user decision; never edit another mod's config again — a
+previous session's `Set-Content -Encoding UTF8` BOM made qol reject the whole file).
 
-## NEXT: the 4 config-only rows, one launch each, no rebuild
+## The wish flip (fixed 2026-12-09, needs its play check)
 
-`163 Highfleet\Modloader\config\walkers.json` only. Read `jerk` + `blackout` on the frame line.
-
-| # | change | verdict if `jerk` drops |
-|---|---|---|
-| 1 | `gait.stance_freeze: false` (only) | `hold_body` is the source; the pin holds the foot alone |
-| 2 | `stance_freeze: false` + `stance_pin: false` | the whole grip; then motors/struts are next |
-| 3 | `stance_pin: false` only | the teleport with the freeze still on |
-| 4 | `gait.enabled: false` | the gait at all |
-
-`jerk` is `max |v - v_prev| / dt` (`walk::jerk_of`), the game's own number. `blackout > 0` needs
-`jerk > 89`. If `jerk` is small and the level still fills, the feed is not the hull velocity after all —
-then hook `0x14029ab29` ourselves is impossible (qol owns it), so read the two history globals
-`0x147fc68f8/0x147fc68fc` and the frame part's `+0x130` per frame instead.
-
-If row 1 or 3 wins, the follow-up is a **velocity servo** in place of teleport+freeze (`pin_foot` +
-`hold_body` in `gait.rs`, called from `walk.rs` at the `plant_grip`/`capture` branches): write the calf's
-target velocity toward the plant, bounded, instead of a position write followed by a full zero. That
-would also fix the "pin loses the foot at speed" item (the foot advances only 0.81 of the hip).
+`pitch_rate_gain 3.0` and `height_rate_gain 3.0` were reading the hull's raw per-frame rates, which flip
+sign every frame; on the 52-unit hip lever that swung `hold` from `-7.1` to `+7.1` every frame (the wish
+squares jumping above/below the foot, user report). Both holds and the idle lock now read a 0.1 s
+first-order filtered rate (`RATE_SMOOTHING_SECONDS`, `walk::smoothed`). Expect the wish to stand still
+and `aim`/`hold` constant; the D gains may need to go up once they no longer answer noise.
 
 ## Still true / do not regress
 
@@ -66,10 +51,13 @@ would also fix the "pin loses the foot at speed" item (the foot advances only 0.
 * **Speed is CLOSED by user decision:** *"people are happy with walking being as fast as it is."*
   Do not raise `stride`/`stance_pull`.
 * The lag was `overlay::terrain` (cached per battle now). The standing idler never latches because the
-  pose is outside the release window (07:20: pitch -10.8, rise -5.4 on a ledge) — the *pose* gate, not
-  the stillness gate, is why `idle` is never reached on the big rigs.
+  pose is outside the release window (11:43: `pitch -0.1..-0.4`, `rise -5.1` after the holds fought the
+  ledge) — the *pose* gate, not the stillness gate.
 * Wide-rig geometry: `walkersmall2biglegs2` hips 107 apart on 47.5 legs; `Seva_walker` 146 apart. Both
   arm with one pair at 0.90 of its legs; the real fix is still *placing the hull tilted at arming*.
+* Next build after this one, if the flip is gone but `blackout` fills: the pin/brake/motor impulse hunt
+  (the 4 config rows that used to live here — `stance_freeze: false` first, `stance_pin: false` next,
+  `gait.enabled: false` last), plus `gv`/`gj`/`bv` which are now on the line.
 
 ## Other traps worth keeping
 

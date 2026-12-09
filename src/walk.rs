@@ -57,6 +57,19 @@ const HOLD_PITCH_LIMIT: f32 = 0.35;
 /// hull into a g-force blackout while it stood still). 15 % of the leg is the most that reads as a
 /// correction rather than a limb throw.
 const HOLD_OFFSET_LIMIT: f32 = 0.15;
+/// How long the two holds look back when they read a rate, in game seconds.
+///
+/// Both D terms read a rate the game reports per frame: the hull's rate of rise and its angular rate.
+/// At 100 fps that reading is mostly the frame's own noise - the frame body's angular velocity flips
+/// by a couple of hundredths of a radian per second every frame, and `pitch_rate_gain 3` on a 52-unit
+/// hip lever turns that into a wish that swings from `-7.1` to `+7.1` (both `HOLD_OFFSET_LIMIT`)
+/// **every frame**, above the foot one frame and below it the next. The user watched exactly that:
+/// *"the white wish position squares are constantly switching, every frame, between being above or
+/// below the foot"* (2026-12-09, and the 11:43 log: leg 0's wish `-> (1317.1, 183.0)` /
+/// `-> (1317.1, 171.1)` on alternating lines, `hold -6.4` / `+7.1`). A first-order filter this long
+/// passes a real step's rate (a second-scale motion) and kills the ~50 Hz noise; it is the difference
+/// between a rate and its own quantisation.
+const RATE_SMOOTHING_SECONDS: f32 = 0.1;
 /// The fraction of a swing at which the foot reaches its plant; the rest is the settle that lets the
 /// servo extend into it (see `drive`).
 const SWING_ARRIVE: f32 = 0.8;
@@ -211,6 +224,14 @@ struct Walk {
     /// This is the number the game's G-force blackout actually consumes; see [`jerk_of`].
     last_velocity: Vec2,
     peak_jerk: f32,
+    /// The same pair of numbers, taken from `creature+0x1854/+0x1858` - the field the game differences
+    /// itself (`hull_game_velocity`), so `gj` is the blackout's input rather than our guess at it.
+    last_game_velocity: Vec2,
+    peak_game_jerk: f32,
+    /// The hull's rate of rise and its angular rate as the holds see them, low-passed by
+    /// [`RATE_SMOOTHING_SECONDS`].
+    smooth_rise_rate: f32,
+    smooth_pitch_rate: f32,
     /// The longest frame since the last line, in game seconds: a hitch is what lets the blackout level
     /// fill even when the hull is slow, because its accumulation is scaled by the frame time.
     peak_dt: f32,
@@ -410,7 +431,7 @@ pub(crate) fn tick(config: &'static config::Config, dt: f32) {
     let pitch = gait::wrap_angle(hull_angle_now - walk.pitch_start);
     // Its rate, for the hold's damping term. The frame part's own angular velocity already has the
     // same sign as that angle, and it is measured, not differenced, so a 60 Hz frame cannot alias it.
-    let hull_rate = hull_angle_rate(walk.creature).unwrap_or(0.0);
+    let hull_rate_raw = hull_angle_rate(walk.creature).unwrap_or(0.0);
 
     // The hull's height and x since arming, for the stance legs' height/pitch hold. Both are measured
     // from the arming pose, so the terrain's own tilt is what the hull keeps; the height is the gap
@@ -446,6 +467,28 @@ pub(crate) fn tick(config: &'static config::Config, dt: f32) {
         }
     }
     walk.last_velocity = velocity;
+    // The same reading from the field the game itself differences (`creature+0x1854/+0x1858`), so the
+    // line can say whether the blackout's input agrees with the hull we are measuring.
+    if let Some(game) = hull_game_velocity(walk.creature) {
+        let jerk = jerk_of(walk.last_game_velocity, game, dt);
+        if jerk.is_finite() {
+            walk.peak_game_jerk = walk.peak_game_jerk.max(jerk);
+        }
+        walk.last_game_velocity = game;
+    }
+    // The holds read **filtered** rates: the raw ones flip sign with the frame's noise (see
+    // `RATE_SMOOTHING_SECONDS`). Both the wish correction and the idle lock's stillness test use them,
+    // so a buzzing hull can still be recognised as standing still.
+    let rise_rate = -velocity.y;
+    walk.smooth_rise_rate = smoothed(walk.smooth_rise_rate, rise_rate, dt, RATE_SMOOTHING_SECONDS);
+    walk.smooth_pitch_rate = smoothed(
+        walk.smooth_pitch_rate,
+        hull_rate_raw,
+        dt,
+        RATE_SMOOTHING_SECONDS,
+    );
+    // From here on the holds and the lock see the filtered rate, not the frame's own noise.
+    let hull_rate = walk.smooth_pitch_rate;
     let mut balance = Balance {
         rise: hull.map_or(0.0, |point| {
             let ground = gait::ground_under(point.x);
@@ -456,7 +499,7 @@ pub(crate) fn tick(config: &'static config::Config, dt: f32) {
             }
         }),
         // y points down, so a hull sinking has a positive `vy` and a negative rate of rise.
-        rise_rate: -velocity.y,
+        rise_rate: walk.smooth_rise_rate,
         hull_x: hull.map_or(walk.hull_start.x, |point| point.x),
         half_couple: false,
     };
@@ -616,6 +659,7 @@ pub(crate) fn tick(config: &'static config::Config, dt: f32) {
         walk.peak_speed = 0.0;
         walk.peak_velocity = 0.0;
         walk.peak_jerk = 0.0;
+        walk.peak_game_jerk = 0.0;
         walk.peak_dt = 0.0;
     }
 
@@ -803,6 +847,64 @@ fn hull_velocity(creature: usize) -> Option<Vec2> {
     }
 
     gait::body_velocity(frame)
+}
+
+/// The hull velocity field the **game** differences for its G-force blackout.
+///
+/// `Creature_CalculateStats` copies the frame part's `+0x130/+0x134` into `creature+0x1854/+0x1858`
+/// (`0x14007ffbb`), and `combatEvents` differences that pair against the value it stored on the
+/// previous frame (`0x14029aac1`..`0x14029aad6`). Reading it here is the only way to tell whether the
+/// number the overlay is fed is the hull we are measuring or something else entirely.
+fn hull_game_velocity(creature: usize) -> Option<Vec2> {
+    const HULL_VELOCITY: usize = 0x1854;
+
+    if !mem::readable(creature + HULL_VELOCITY, 8) {
+        return None;
+    }
+
+    // SAFETY: the two fields were just proved readable.
+    let game = unsafe {
+        Vec2 {
+            x: mem::read_f32(creature + HULL_VELOCITY),
+            y: mem::read_f32(creature + HULL_VELOCITY + 4),
+        }
+    };
+
+    game.x.is_finite().then_some(game)
+}
+
+/// The frame part's own `+0x130/+0x134`, the field `Creature_CalculateStats` copies into
+/// `creature+0x1854`. Printed beside `gv` so a copy that is not what the frame body says is visible.
+fn hull_body_velocity(creature: usize) -> Option<Vec2> {
+    const BODY_VELOCITY: usize = 0x130;
+
+    // SAFETY: the caller proved the creature readable; `root_part` returns its frame.
+    let frame = unsafe { crate::battle::root_part(creature) };
+    if frame == 0 || !mem::readable(frame + BODY_VELOCITY, 8) {
+        return None;
+    }
+
+    // SAFETY: the two fields were just proved readable.
+    let body = unsafe {
+        Vec2 {
+            x: mem::read_f32(frame + BODY_VELOCITY),
+            y: mem::read_f32(frame + BODY_VELOCITY + 4),
+        }
+    };
+
+    body.x.is_finite().then_some(body)
+}
+
+/// One frame of a first-order low-pass towards `target`, with a `tau` second time constant.
+///
+/// `dt` of zero (a frozen clock) or a non-positive `tau` pass the target through, so a caller can turn
+/// the filter off by asking for no time constant.
+fn smoothed(previous: f32, target: f32, dt: f32, tau: f32) -> f32 {
+    if !(dt > 0.0) || !(tau > 0.0) || !target.is_finite() {
+        return if target.is_finite() { target } else { previous };
+    }
+
+    previous + (target - previous) * (1.0 - (-dt / tau).exp())
 }
 
 /// The hull's acceleration over one frame, in game units per second squared.
@@ -2209,6 +2311,10 @@ fn arm(creature: usize, settings: &config::Gait) -> Option<Walk> {
         peak_velocity: 0.0,
         last_velocity: Vec2 { x: 0.0, y: 0.0 },
         peak_jerk: 0.0,
+        last_game_velocity: Vec2 { x: 0.0, y: 0.0 },
+        peak_game_jerk: 0.0,
+        smooth_rise_rate: 0.0,
+        smooth_pitch_rate: 0.0,
         peak_dt: 0.0,
         elapsed: 0.0,
         last_log: 0.0,
@@ -2517,6 +2623,7 @@ fn log_frame(walk: &Walk, report: &[Report], held: Option<f32>) {
     } else {
         gait::body_velocity(frame).unwrap_or_default()
     };
+    let body = hull_body_velocity(walk.creature).unwrap_or_default();
     let angle = hull_angle(walk.creature).unwrap_or(f32::NAN);
     let hull_angle = angle.to_degrees();
     let tilt = gait::wrap_angle(angle - walk.angle_start).to_degrees();
@@ -2599,13 +2706,19 @@ fn log_frame(walk: &Walk, report: &[Report], held: Option<f32>) {
     line.push_str(&format!(
         " | hull ({hull_x:.1}, {hull_y:.1}) v ({:.1}, {:.1}) angle {hull_angle:.1} pitch \
          {pitch:.1} tilt {tilt:.1} rise {:.1} ground {ground:.1} moved {moved:.1} couple {couple:.1} \
-         peak {:.0} u/s vpeak {:.0} u/s jerk {:.0} u/s2 dtmax {:.3} s blackout {:.2}",
+         peak {:.0} u/s vpeak {:.0} u/s jerk {:.0} u/s2 gj {:.0} u/s2 gv ({:.2}, {:.2}) bv ({:.2}, \
+         {:.2}) dtmax {:.3} s blackout {:.2}",
         velocity.x,
         velocity.y,
         rise,
         walk.peak_speed,
         walk.peak_velocity,
         walk.peak_jerk,
+        walk.peak_game_jerk,
+        walk.last_game_velocity.x,
+        walk.last_game_velocity.y,
+        body.x,
+        body.y,
         walk.peak_dt,
         blackout_level(),
     ));
@@ -2681,6 +2794,30 @@ fn complaint(message: &'static str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_filtered_rate_keeps_a_step_and_drops_a_frame_s_flip() {
+        // Averaged over `RATE_SMOOTHING_SECONDS` frames, a value that flips sign every frame has to
+        // shrink towards zero: this is the wish flip going away.
+        let mut value = 0.0_f32;
+        for _ in 0..100 {
+            value = smoothed(value, 0.05, 0.01, RATE_SMOOTHING_SECONDS);
+            value = smoothed(value, -0.05, 0.01, RATE_SMOOTHING_SECONDS);
+        }
+        assert!(value.abs() < 0.005, "{value}");
+
+        // A sustained 0.05 rad/s is still there after a few time constants, so the hold keeps its real
+        // damping term instead of losing it.
+        let mut value = 0.0_f32;
+        for _ in 0..50 {
+            value = smoothed(value, 0.05, 0.01, RATE_SMOOTHING_SECONDS);
+        }
+        assert!(value > 0.045, "{value}");
+
+        // A frozen clock and a zero time constant pass the reading through.
+        assert_eq!(smoothed(0.0, 0.05, 0.0, RATE_SMOOTHING_SECONDS), 0.05);
+        assert_eq!(smoothed(0.0, 0.05, 0.01, 0.0), 0.05);
+    }
 
     #[test]
     fn a_steady_velocity_is_no_jerk_and_a_flip_is_a_hundred_units_per_second_squared() {

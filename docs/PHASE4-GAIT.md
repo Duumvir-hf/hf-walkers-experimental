@@ -2536,6 +2536,63 @@ clear; 150-500 with `blackout 1.00` confirms the mechanism and names the row abo
 `vpeak` twice `jerk`-related sanity: a hull whose velocity stays under 3 u/s but whose `jerk` is 300 is
 buzzing, not travelling.
 
+### The wish flips every frame, and `jerk` says the hull does not (2026-12-09, 11:43 log)
+
+The first build with `jerk` was played unedited (`stance_freeze: true`), and it does **not** confirm the
+previous section's arithmetic:
+
+```
+vpeak 0 u/s   jerk 30 u/s2   blackout 0.25
+vpeak 0 u/s   jerk 30 u/s2   blackout 0.50
+vpeak 0 u/s   jerk 7  u/s2   blackout 0.76
+vpeak 0 u/s   jerk 7  u/s2   blackout 1.00
+```
+
+The hull's own velocity is `(-0.1, 0.4)` at the samples, `jerk` is 7-30 u/s^2 - a third of the 89 the
+gain needs - and the level still fills at the **saturated** rate (0.25 per 0.5 s). So the number qol's
+callback receives is not the frame body's `b2` velocity that `jerk` measures. The build now prints the
+game's own chain so that is answerable without another guess:
+
+* `gv (x, y)` - `creature+0x1854/+0x1858`, the pair `combatEvents` differences;
+* `gj N` - the largest per-frame change of `gv` over `dt`, i.e. the game's input as we can reconstruct it;
+* `bv (x, y)` - the frame part's own `+0x130/+0x134`, which `Creature_CalculateStats` copies into `gv`.
+
+If `gj` >= 126 with `jerk` ~20, the difference is in `bv`/`gv` and the next question is *who writes
+`+0x130`*; if `gj` is also ~20 while `blackout` fills, the accumulation is being fed something else and
+the hunt moves to the two history globals `0x147fc68f8/0x147fc68fc` and to whether qol's site is really
+the one that runs.
+
+**And the user's own observation names the actuator: *"the white wish position squares are constantly
+switching, every frame, between being above or below the foot."*** The log shows it exactly - leg 0 on
+alternating lines:
+
+```
+-> (1317.1, 183.0)  hold -6.4  reach 0.90  REACH     thigh -19->-19 calf +38->+38
+-> (1317.1, 171.1)  hold +7.1               reach 0.70     thigh +15->+15 calf -1->-1
+```
+
+The wish jumps **12 units**, through the hip, every frame: `hold` is at `-7.1` on one line and `+7.1`
+(the `HOLD_OFFSET_LIMIT`) on the next, so the hip servo is told to swing ~140 degrees back and forth at
+`servo_speed` and never moves. `rise` (-5.1) and `pitch` (-0.1..-0.4) are steady across those lines, so
+the flip is the **D terms**: `pitch_rate_gain 3.0` on the hull's angular velocity, which the game
+reports per frame and which flips sign every frame, times a 52-unit hip lever. A few hundredths of a
+radian per second of noise becomes 7 units of wish, both ways; `height_rate_gain 3.0` does the same at
+the smaller height scale.
+
+**Fix: both holds now read a first-order filtered rate** (`RATE_SMOOTHING_SECONDS` 0.1 s, `walk::
+smoothed`). A real step's rate (second scale) passes; the ~50 Hz flip is attenuated ~60x. The idle
+lock's stillness test uses the same filtered rates, which is the other half: the lock could never latch
+while the rate it was watching flipped every frame.
+
+This does not yet prove it is the blackout - the hull barely moves while the *legs* whip - but it is a
+real defect either way, and a steady wish removes the largest per-frame impulse the gait puts into the
+ship. The D terms may need to go *up* afterwards: they were partly answering the noise.
+
+Watch in the next log: (1) do the wish squares stand still (the user's eyes are the test); (2) `hold`
+constant, `aim` constant, `j1`/`j2` creeping instead of alternating; (3) `jerk` and `gj` against
+`blackout`. If the screen still darkens with `gj` ~20, the blackout is not this mod's hull motion and the
+numbers above say where to look next.
+
 ## Damage and failure
 Legs are ordinary damageable parts.
 A destroyed thigh/calf breaks its chain; the controller drops that chain and keeps the rest walking,
