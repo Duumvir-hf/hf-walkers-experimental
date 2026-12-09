@@ -64,6 +64,27 @@ const HALF: f32 = 2.0;
 const CROSS: f32 = 3.0;
 /// How far either side of the foot the terrain is drawn, in game units.
 const TERRAIN_RANGE: f32 = 500.0;
+/// How often the ground brick list is taken again at the very least, in game seconds.
+///
+/// The bricks do not change inside a battle, but taking the list means walking **every body in the
+/// world** (`battle::for_each_body`) and each guard is a `VirtualQuery`, so doing it per HUD frame is a
+/// frame-scale cost on a landscape with thousands of bodies - 2026-12-09: "extreme amount of lag",
+/// with `draw_targets` on. It is taken once per battle (the markers stop when the trot does) with this
+/// as a last-resort refresh.
+const BRICK_SECONDS: f64 = 60.0;
+
+/// One drawable ground brick, with everything the per-frame pass would otherwise re-read.
+#[derive(Clone, Copy)]
+struct Brick {
+    centre: Vec2,
+    angle: f32,
+    width: f32,
+    height: f32,
+    body: usize,
+}
+
+static BRICKS: std::sync::Mutex<Vec<Brick>> = std::sync::Mutex::new(Vec::new());
+static BRICKS_AT: std::sync::Mutex<Option<f64>> = std::sync::Mutex::new(None);
 
 /// `Body` fields of a ground brick (`lnd_brick`).
 const BODY_LAYER: usize = 0x1f0;
@@ -108,6 +129,9 @@ fn draw() {
         return;
     }
     let Some(markers) = walk::markers() else {
+        // The trot stopped publishing: whatever the next battle looks like, its ground is not this
+        // one's, so the brick list is taken again on the next marker.
+        *BRICKS_AT.lock().unwrap_or_else(|error| error.into_inner()) = None;
         return;
     };
 
@@ -125,14 +149,63 @@ fn draw() {
 /// The actual ground: every terrain brick near the foot, as its own outline (the collision rectangle
 /// with the walkable top edge highlighted). This *is* the surface the legs clamp to
 /// (`gait::ground_under` reads the same bricks), so the cyan cross sits on the blue lines.
+///
+/// The brick list is **cached** (see [`BRICK_SECONDS`]): the scan itself is the expensive part, and the
+/// bricks do not move inside a battle.
 fn terrain(foot: Vec2) {
     if !foot.x.is_finite() {
         return;
     }
+
+    let now = crate::mem::game_clock().unwrap_or(0.0);
+    let stale = (*BRICKS_AT.lock().unwrap_or_else(|error| error.into_inner())).map_or(true, |at| {
+        !at.is_finite() || now < at || now - at > BRICK_SECONDS
+    });
+    if stale {
+        take_bricks();
+        *BRICKS_AT.lock().unwrap_or_else(|error| error.into_inner()) = Some(now);
+    }
+
     let left = foot.x - TERRAIN_RANGE;
     let right = foot.x + TERRAIN_RANGE;
+    let bricks = BRICKS.lock().unwrap_or_else(|error| error.into_inner());
+    for brick in bricks.iter() {
+        if brick.centre.x < left || brick.centre.x > right {
+            continue;
+        }
+        // The drawn ground is the part's own mesh polygon, the same vertex list the editor's
+        // selection outline uses. Prefer it over the rectangular collision fixture.
+        if draw_mesh(brick.body) {
+            continue;
+        }
 
-    // The collision bricks: static bodies with the ground layer mask and the brick stage.
+        // No mesh: fall back to the collision rectangle `+-W/2, +-H/2` centred on the body origin;
+        // the thin axis is local y, so the local -y edge is the walkable top face.
+        let (sin, cos) = brick.angle.sin_cos();
+        let centre = brick.centre;
+        let corner = |lx: f32, ly: f32| Vec2 {
+            x: centre.x + lx * cos - ly * sin,
+            y: centre.y + lx * sin + ly * cos,
+        };
+        let half = Vec2 {
+            x: brick.width * 0.5,
+            y: brick.height * 0.5,
+        };
+        let bl = corner(-half.x, half.y);
+        let br = corner(half.x, half.y);
+        let tr = corner(half.x, -half.y);
+        let tl = corner(-half.x, -half.y);
+
+        line(tl, tr, TERRAIN_TOP_COLOUR);
+        for (a, b) in [(bl, br), (br, tr), (tl, bl)] {
+            line(a, b, TERRAIN_BODY_COLOUR);
+        }
+    }
+}
+
+/// Takes the ground brick list once: the collision bricks with the ground layer mask and brick stage.
+fn take_bricks() {
+    let mut found: Vec<Brick> = Vec::new();
     crate::battle::for_each_body(|body| {
         if !crate::mem::readable(body + BODY_B2, 8)
             || !crate::mem::readable(body + BODY_LAYER, 4)
@@ -179,39 +252,20 @@ fn terrain(foot: Vec2) {
             || !angle.is_finite()
             || !(width > 0.1)
             || !(height > 0.1)
-            || centre.x < left
-            || centre.x > right
         {
             return;
         }
 
-        // The drawn ground is the part's own mesh polygon, the same vertex list the editor's
-        // selection outline uses. Prefer it over the rectangular collision fixture.
-        if draw_mesh(body) {
-            return;
-        }
-
-        // No mesh: fall back to the collision rectangle `+-W/2, +-H/2` centred on the body origin;
-        // the thin axis is local y, so the local -y edge is the walkable top face.
-        let (sin, cos) = angle.sin_cos();
-        let corner = |lx: f32, ly: f32| Vec2 {
-            x: centre.x + lx * cos - ly * sin,
-            y: centre.y + lx * sin + ly * cos,
-        };
-        let half = Vec2 {
-            x: width * 0.5,
-            y: height * 0.5,
-        };
-        let bl = corner(-half.x, half.y);
-        let br = corner(half.x, half.y);
-        let tr = corner(half.x, -half.y);
-        let tl = corner(-half.x, -half.y);
-
-        line(tl, tr, TERRAIN_TOP_COLOUR);
-        for (a, b) in [(bl, br), (br, tr), (tl, bl)] {
-            line(a, b, TERRAIN_BODY_COLOUR);
-        }
+        found.push(Brick {
+            centre,
+            angle,
+            width,
+            height,
+            body,
+        });
     });
+
+    *BRICKS.lock().unwrap_or_else(|error| error.into_inner()) = found;
 }
 
 /// Draws the part's own mesh polygon (the editor's selection outline), closed.

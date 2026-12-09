@@ -47,6 +47,16 @@ const PLANT_MARGIN: f32 = 0.90;
 /// a 0.5 rad/s frame at 36.8 s in the 2026-12-08 02:43 log into `hold -10` on one leg and `+9.5` on
 /// the other, a one-frame kick that lifted a planted foot at 2 u/s.
 const HOLD_PITCH_LIMIT: f32 = 0.35;
+/// The furthest a hold may throw a stance's foot wish away from its plant, as a fraction of the leg.
+///
+/// A hold is a **displacement** command: the pin turns the wish offset into hull motion, so an offset
+/// of half a leg is the hull being told to move half a leg at that end. The pitch term scales with
+/// `hip_x - hull_x`, and on a wide rig that lever is more than the leg is long (2026-12-09,
+/// `walkersmall2biglegs2`: hips 107 units apart on 47.5-unit legs, so a 3-second-lookahead D term on a
+/// 5 deg/s rock asked for **18 units** of offset, both ways, every half second - the legs shook the
+/// hull into a g-force blackout while it stood still). 15 % of the leg is the most that reads as a
+/// correction rather than a limb throw.
+const HOLD_OFFSET_LIMIT: f32 = 0.15;
 /// The fraction of a swing at which the foot reaches its plant; the rest is the settle that lets the
 /// servo extend into it (see `drive`).
 const SWING_ARRIVE: f32 = 0.8;
@@ -180,6 +190,9 @@ struct Walk {
     ready: bool,
     /// The "armed but not walking" line was already printed for this run.
     unready_logged: bool,
+    /// How long a standing trot has been inside the idle pose limits, and whether it has locked.
+    idle_hold: f32,
+    idle_latched: bool,
     elapsed: f32,
     last_log: f32,
     hull_start: Vec2,
@@ -404,10 +417,24 @@ pub(crate) fn tick(config: &'static config::Config, dt: f32) {
     // Not while the pose is still wrong, though: a hull that is tilted or sunk but standing still has to
     // be levelled by the holds, and the locks would freeze it where it is (2026-12-08 13:57: 12 degrees
     // of nose-up appeared *while standing*, and every re-arm then kept it).
-    let idle = walk.ready
-        && advance <= 0.0
-        && pitch.abs() <= IDLE_LEVEL_LIMIT
-        && balance.rise.abs() <= IDLE_RISE_LIMIT;
+    //
+    // The lock has hysteresis, or it chatters: it engages only after the pose has been good for
+    // `IDLE_SETTLE_SECONDS`, and it lets go only once the pose is properly out again.
+    if !walk.ready || advance > 0.0 {
+        walk.idle_hold = 0.0;
+        walk.idle_latched = false;
+    } else if pitch.abs() > IDLE_RELEASE_LEVEL || balance.rise.abs() > IDLE_RELEASE_RISE {
+        walk.idle_hold = 0.0;
+        walk.idle_latched = false;
+    } else if balance.rise_rate.abs() <= IDLE_STILL_RISE && hull_rate.abs() <= IDLE_STILL_RATE {
+        walk.idle_hold += dt;
+        if walk.idle_hold >= IDLE_SETTLE_SECONDS {
+            walk.idle_latched = true;
+        }
+    } else {
+        walk.idle_hold = 0.0;
+    }
+    let idle = walk.ready && advance <= 0.0 && walk.idle_latched;
 
     // Which ends of the hull are carrying it, from the last frame's reports. A stance leg's hip motor
     // reacts against the hull, so its whole torque budget ends up as a torque **on the hull**: with the
@@ -595,10 +622,22 @@ const UNREADY_SECONDS: f32 = 2.0;
 /// -37.2, -40.2 on six successive armings). Standing still is exactly when the holds can fix that, so
 /// the cycle waits for it.
 const READY_LEVEL_LIMIT: f32 = 6.0_f32.to_radians();
-/// How level a **standing** trot must be before it lets go of the holds and locks its joints.
-const IDLE_LEVEL_LIMIT: f32 = 2.0_f32.to_radians();
-/// How far from its arming height a standing trot must be before it stops correcting its height.
-const IDLE_RISE_LIMIT: f32 = 1.0;
+/// How still a standing trot must be before it lets go of the holds and locks its joints, in units per
+/// second of hull rise and radians per second of hull turn.
+///
+/// Stillness, not a pose: the first version asked for the pose to be *inside* 2 degrees and 1 unit, and
+/// a rig that could not reach that (2026-12-09: `rise -1.1..-1.3` on `walkersmall2biglegs2`) never
+/// locked at all - so the servos kept driving a hull that was rocking, with the pitch term throwing the
+/// legs 18 units each way and the ship shaken into a g-force blackout. A trot that has stopped moving is
+/// a trot to clamp, whatever angle it stopped at; it only unlocks when the pose is properly out again.
+const IDLE_STILL_RISE: f32 = 0.5;
+const IDLE_STILL_RATE: f32 = 0.1;
+/// How long a standing trot must already be still before the joints may lock.
+const IDLE_SETTLE_SECONDS: f32 = 0.5;
+/// How far out of line a locked trot may get before it lets go of the locks and corrects again.
+const IDLE_RELEASE_LEVEL: f32 = 8.0_f32.to_radians();
+/// How far from its arming height a locked trot may drift before it unlocks.
+const IDLE_RELEASE_RISE: f32 = 3.0;
 
 /// The hull is at rest: slow enough, and not turning, for its feet to be planted and trusted.
 fn at_rest(creature: usize) -> bool {
@@ -1663,7 +1702,12 @@ fn drive(
                 // its height, because that is the only time a hull that armed tilted can be brought
                 // back (see `READY_LEVEL_LIMIT`). A locked (idle) leg skips them - its motors are off,
                 // so a correction there commands nothing.
-                stance_correction(settings, balance, pitch, hull_rate, direction, hip_now.x)
+                let correction =
+                    stance_correction(settings, balance, pitch, hull_rate, direction, hip_now.x);
+                // A hold is a displacement, and the pin turns it into hull motion: see
+                // `HOLD_OFFSET_LIMIT`. Without this a wide rig's couple is a limb throw every frame.
+                let limit = HOLD_OFFSET_LIMIT * reach_now;
+                correction.clamp(-limit, limit)
             } else {
                 0.0
             };
@@ -2076,6 +2120,8 @@ fn arm(creature: usize, settings: &config::Gait) -> Option<Walk> {
         armed: false,
         ready: false,
         unready_logged: false,
+        idle_hold: 0.0,
+        idle_latched: false,
         elapsed: 0.0,
         last_log: 0.0,
         hull_start: Vec2 { x: 0.0, y: 0.0 },
