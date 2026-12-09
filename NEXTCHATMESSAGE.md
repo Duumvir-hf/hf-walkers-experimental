@@ -1,9 +1,8 @@
 # hf_walkers — base `de55ed5` + three fixes. Resume note
 
-**STATE (2026-12-09 13:00): tree `485d7da`, installed DLL
-`1565DD8595E165D7A88E3D86931EE02722EA37BE661AA8C841ED4F2C6224742B` (625 152 B, 149 tests). Base is
-`de55ed5` (the 07:22 build: hold offset cap, PIN_MAX_STEP 0.5, brake, body-spin damping, cached overlay
-ground) plus exactly three changes, none of which touches how a foot is held:**
+**STATE (2026-12-09 13:25): tree `dc745f5`, installed DLL
+`C9C010AD84178FA337E371D10E1903C96EACDD09BEF9112696C245F112DBB825` (625 152 B, 150 tests). The user
+confirmed the **wish jitter is gone** on this line of builds.**
 
 1. **Filtered hold rates** (`RATE_SMOOTHING_SECONDS` 0.1, `walk::smoothed`): the user's wish square jumping
    7-14 units every frame, and the blackout that follows it, are the two D terms differentiating a
@@ -12,6 +11,10 @@ ground) plus exactly three changes, none of which touches how a foot is held:**
    (`b2Body+0x04` bit `0x02`, `+0xAC` timer).
 3. **Push deadband**: `pushing` needs the foot more than a grip gap above its wish, not any fraction
    (every leg within 0.45 units of its plant was released forever, so A/D did nothing).
+4. **`Pace`**: durations × the leg's scale and joint rates ÷ it, so a 47-unit rig walks the *same* walk as
+   a 24-unit one at the same foot speed (cycle 4 s -> 7.9 s, `servo_speed` 2 -> 1.01 rad/s). The `trot
+   armed` line prints the effective period. Not scaled: `torque_scale`, `strut_hz`, the frame-derived
+   time constants.
 
 `stance_hold`/`foot` mode, the plant-under-hip change and the `stance_freeze` key are **gone** (reverted
 in `1b8bb94`, their reasoning is in the doc). **The pin is the actuator**; a real foothold has to be a
