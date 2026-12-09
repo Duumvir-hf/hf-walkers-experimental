@@ -198,6 +198,9 @@ struct Walk {
     last_x: f32,
     last_y: f32,
     peak_speed: f32,
+    /// The longest frame since the last line, in game seconds: a hitch is what lets the blackout level
+    /// fill even when the hull is slow, because its accumulation is scaled by the frame time.
+    peak_dt: f32,
     elapsed: f32,
     last_log: f32,
     hull_start: Vec2,
@@ -310,6 +313,7 @@ pub(crate) fn tick(config: &'static config::Config, dt: f32) {
     };
 
     walk.elapsed += dt;
+    walk.peak_dt = walk.peak_dt.max(dt);
 
     if !walk.armed {
         if !on_ground(walk.creature) || !at_rest(walk.creature) {
@@ -1894,16 +1898,16 @@ fn drive(
 
     // A PD servo: the angle error moves the joint, the joint's own speed brakes it. Without the
     // brake the hull bounces around the target instead of settling onto its legs.
+    //
+    // The speed is **read from the bodies**, not differenced between frames: `a1`/`a2` are the thigh's
+    // and the calf's own world angles, so their b2 angular velocities are exactly the two rates, and a
+    // difference over a frame is that measurement plus the frame's own noise (a short frame divides a
+    // tiny angle by a tiny dt). The joints were being damped by a noisy term, which is one more thing
+    // that made a heavy leg buzz instead of settle.
     let thigh = gait::wrap_angle(a1 - pose.a1);
     let calf = gait::wrap_angle(a2 - pose.a2) - thigh;
-    let (omega1, omega2) = if dt > 0.0 {
-        (
-            gait::wrap_angle(pose.a1 - leg.last_a1) / dt,
-            gait::wrap_angle(pose.a2 - leg.last_a2) / dt,
-        )
-    } else {
-        (0.0, 0.0)
-    };
+    let omega1 = gait::body_angular_velocity(leg.assembly.thigh).unwrap_or(0.0);
+    let omega2 = gait::body_angular_velocity(leg.assembly.calf).unwrap_or(0.0);
     leg.last_a1 = pose.a1;
     leg.last_a2 = pose.a2;
 
@@ -1956,9 +1960,14 @@ fn drive(
         gait::drive_joint(leg.assembly.hip, hip_rate, hip_torque, settings.servo_speed);
         gait::drive_joint(leg.assembly.knee, knee_rate, torque, settings.servo_speed);
     } else if idle {
-        // The joints are locked by their revolute limits; leave the motors off so nothing fights them.
-        gait::set_motor(leg.assembly.hip, 0.0, 0.0);
-        gait::set_motor(leg.assembly.knee, 0.0, 0.0);
+        // A limiter alone is a bounce. The clamped pose is a **narrow revolute window** (`IDLE_LOCK`,
+        // +-2.9 degrees) with the motors off, so a heavy leg rattles from one stop to the other at the
+        // physics rate and shakes the hull with nothing damping it - 2026-12-09: the heavy legs
+        // *"constantly shaking while they're supposed to be clamped"*, in both idle and walking
+        // directions of the blackout. A brake (speed 0 at the full motor torque) damps that motion
+        // while the limits keep holding the pose, which is exactly the state "clamped" should mean.
+        gait::set_motor(leg.assembly.hip, 0.0, torque);
+        gait::set_motor(leg.assembly.knee, 0.0, torque);
     } else {
         gait::drive_joint(leg.assembly.hip, hip_rate, hip_torque, settings.servo_speed);
         gait::drive_joint(leg.assembly.knee, knee_rate, torque, settings.servo_speed);
@@ -2145,6 +2154,7 @@ fn arm(creature: usize, settings: &config::Gait) -> Option<Walk> {
         last_x: 0.0,
         last_y: 0.0,
         peak_speed: 0.0,
+        peak_dt: 0.0,
         elapsed: 0.0,
         last_log: 0.0,
         hull_start: Vec2 { x: 0.0, y: 0.0 },
@@ -2413,6 +2423,25 @@ fn key_down(vk: i32) -> bool {
     (state as u16 & 0x8000) != 0
 }
 
+/// The game's G-force blackout level, `breathAcceleration_` (the global `highfleet-qol` names in its
+/// own `blackout` module, `0x1_43a1_1934` on 1.163). Read-only here: it is the only way to know whether
+/// what the screen shows is that overlay at all, because the overlay is fed the hull's displacement per
+/// frame (see [`gait::PIN_MAX_STEP`] for the threshold arithmetic) and the walker's own hull moves far
+/// slower than that - 2026-12-09, the largest single-frame hull speed over a whole walk was 22 u/s
+/// against the ~89 u/s the gain needs to beat its decay, with two exceptions at the arming teleports.
+const BLACKOUT_LEVEL: usize = 0x1_43a1_1934;
+
+/// The blackout level, and the longest frame since the last line (a hitch is what can fill that level
+/// even with a slow hull, because the accumulation is scaled by the frame time).
+fn blackout_level() -> f32 {
+    if !crate::mem::readable(BLACKOUT_LEVEL, 4) {
+        return f32::NAN;
+    }
+
+    // SAFETY: the global was just proved readable.
+    unsafe { crate::mem::read_f32(BLACKOUT_LEVEL) }
+}
+
 /// One line per interval: both legs, the hull and the ground under it.
 fn log_frame(walk: &Walk, report: &[Report], held: Option<f32>) {
     let hull = crate::battle::creature_world_point(walk.creature);
@@ -2515,8 +2544,13 @@ fn log_frame(walk: &Walk, report: &[Report], held: Option<f32>) {
     line.push_str(&format!(
         " | hull ({hull_x:.1}, {hull_y:.1}) v ({:.1}, {:.1}) angle {hull_angle:.1} pitch \
          {pitch:.1} tilt {tilt:.1} rise {:.1} ground {ground:.1} moved {moved:.1} couple {couple:.1} \
-         peak {:.0} u/s",
-        velocity.x, velocity.y, rise, walk.peak_speed,
+         peak {:.0} u/s dtmax {:.3} s blackout {:.2}",
+        velocity.x,
+        velocity.y,
+        rise,
+        walk.peak_speed,
+        walk.peak_dt,
+        blackout_level(),
     ));
 
     log::info!("{line}");

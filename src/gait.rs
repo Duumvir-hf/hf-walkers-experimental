@@ -87,7 +87,7 @@ const LOCAL_TO_WORLD_SLOT: usize = 0xe8;
 const SERVO_GAIN: f32 = 8.0;
 const SERVO_MAX_SPEED: f32 = 3.0;
 const SERVO_DEADBAND: f32 = 0.01;
-/// The largest correction the stance pin may apply to a foot in one frame, in game units.
+/// The most a single [`pin_foot`] may move a foot in one frame, in game units.
 ///
 /// The pin is a teleport: several units in one frame is a velocity impulse, and it is what can throw a
 /// ship into the air when a plant ends up far from its foot. A foot one or two units off is reeled in
