@@ -159,6 +159,9 @@ impl Pace {
 struct Leg {
     assembly: Assembly,
     ik: Ik,
+    /// This leg's motor torque multiple: its own `legs.<oid>.torque_scale` when the config gives one,
+    /// else `gait.torque_scale`. Resolved once at arming, so it costs nothing per frame.
+    torque_scale: f32,
     /// Where the foot point stands while this leg carries the hull.
     plant: Vec2,
     /// Where the swing started.
@@ -861,6 +864,28 @@ fn hull_angle_rate(creature: usize) -> Option<f32> {
     }
 
     gait::body_angular_velocity(frame)
+}
+
+/// The leg's own motor torque multiple, from the `legs` registry, or the gait's when it has none.
+///
+/// The registry is keyed by part name and the game's names are upper case, so the match ignores case, as
+/// the map-side lookup does. `None` (or no entry) is `gait.torque_scale`, so a config that never mentions
+/// torque behaves exactly as before.
+fn torque_scale_of(thigh: usize, settings: &config::Gait) -> f32 {
+    let Some(oid) = mem::oid(thigh) else {
+        return settings.torque_scale;
+    };
+    let Some(config) = crate::snapshot() else {
+        return settings.torque_scale;
+    };
+
+    config
+        .legs
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case(oid))
+        .and_then(|(_, rule)| rule.torque_scale)
+        .filter(|scale| scale.is_finite() && *scale > 0.0)
+        .unwrap_or(settings.torque_scale)
 }
 
 /// The hull's own velocity, through the creature's frame part.
@@ -2045,7 +2070,7 @@ fn drive(
     leg.last_a1 = pose.a1;
     leg.last_a2 = pose.a2;
 
-    let torque = gait::leg_torque(leg.assembly.thigh) * settings.torque_scale;
+    let torque = gait::leg_torque(leg.assembly.thigh) * leg.torque_scale;
     // A stance whose foot is in the air must never *push* the hull: its wish is below the foot, so
     // reaching for it **lengthens** the leg, and with the hip driven that reaction lifts the hull
     // instead of dropping the foot (2026-12-08: the front half of a walker went 14 units up during the
@@ -2275,6 +2300,7 @@ fn arm(creature: usize, settings: &config::Gait) -> Option<Walk> {
         .map(|(assembly, offset, corner)| Leg {
             assembly,
             ik: empty,
+            torque_scale: torque_scale_of(assembly.thigh, settings),
             plant: Vec2 { x: 0.0, y: 0.0 },
             from: Vec2 { x: 0.0, y: 0.0 },
             to: Vec2 { x: 0.0, y: 0.0 },
@@ -2426,7 +2452,8 @@ fn take_models(walk: &mut Walk, settings: &config::Gait) -> bool {
         log::info!(
             "hf_walkers: trot leg {index} ({} phase {offset:.2}) plant ({:.1}, {:.1}) \
              {plant_gap:.1} above the ground (the foot started {foot_gap:.1} above it), \
-             thigh {:.1} + calf {:.1} units; hip {hip_height:.1} above the ground, reach {:.1} -> {}",
+             thigh {:.1} + calf {:.1} units; hip {hip_height:.1} above the ground, reach {:.1} -> {}, \
+             torque x{:.2}",
             corner.map_or("undesignated,", |corner| corner.label()),
             plant.x,
             plant.y,
@@ -2438,6 +2465,7 @@ fn take_models(walk: &mut Walk, settings: &config::Gait) -> bool {
             } else {
                 format!("{:.1} to spare", -shortfall)
             },
+            torque_scale_of(assembly.thigh, settings)
         );
     }
 

@@ -154,6 +154,8 @@
 //! * `legs` is the registry of walker legs, keyed by part name.
 //!   Every entry names the leg's top speed, so a walker's behaviour is one table.
 //!   A leg that is not listed behaves as an ordinary vanilla leg.
+//! * `torque_scale` (optional) is that leg's motor torque multiple, in place of `gait.torque_scale`,
+//!   so one leg can be stronger than another; absent means the gait's value.
 //! * `top_speed_kmh` is the leg's top speed in km/h; the ship walks no faster than its slowest leg.
 //! * `dependency` (optional) names the part the ship must carry.
 //!   Without it the leg loses `top_speed_multiplier` of its top speed, `capacity_multiplier` of its
@@ -665,6 +667,13 @@ pub(crate) struct LegRule {
     pub(crate) top_speed_kmh: f32,
     /// The part this leg needs, and what happens without it.
     pub(crate) dependency: Option<Dependency>,
+    /// Motor torque multiple for this leg, in place of `gait.torque_scale` (`null`/absent = the gait's).
+    ///
+    /// Torque is the one quantity a rig's size does **not** carry for free: `Pace` slows the clock and
+    /// scales the distances and the joint rates, but how much torque a leg needs depends on its own
+    /// `m_mdl_leg_force`, on the hull's mass and on the lever, which are data. Per leg, so a heavy leg
+    /// can be given its own without changing the fast ones.
+    pub(crate) torque_scale: Option<f32>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -954,6 +963,14 @@ impl Config {
                 ));
             }
 
+            if let Some(scale) = rule.torque_scale {
+                if !scale.is_finite() || scale <= 0.0 {
+                    errors.push(format!(
+                        "legs.{name}.torque_scale: {scale} is not a usable torque multiple"
+                    ));
+                }
+            }
+
             if let Some(dependency) = rule.dependency.take() {
                 let part = dependency.part.trim().to_uppercase();
                 if part.is_empty() {
@@ -1207,6 +1224,27 @@ mod tests {
     }
 
     #[test]
+    fn a_leg_can_carry_its_own_torque_multiple() {
+        let config: Config = serde_json::from_str(
+            r#"{"legs": {"MDL_LEG_WALKER_HEAVY": {"top_speed_kmh": 30, "torque_scale": 12.0}}}"#,
+        )
+        .unwrap();
+        let config = config.normalise().unwrap();
+        let rule = config.legs.get("MDL_LEG_WALKER_HEAVY").unwrap();
+        assert_eq!(rule.torque_scale, Some(12.0));
+
+        // Absent is `None`, i.e. the gait's own value.
+        let config: Config =
+            serde_json::from_str(r#"{"legs": {"MDL_LEG_WALKER_FAST": {"top_speed_kmh": 70}}}"#)
+                .unwrap();
+        let config = config.normalise().unwrap();
+        assert_eq!(
+            config.legs.get("MDL_LEG_WALKER_FAST").unwrap().torque_scale,
+            None
+        );
+    }
+
+    #[test]
     fn negative_and_non_finite_values_are_rejected() {
         for text in [
             r#"{"legs": {"MDL_X": {"top_speed_kmh": -70}}}"#,
@@ -1219,6 +1257,8 @@ mod tests {
             r#"{"mass_per_leg_force": 0}"#,
             r#"{"mass_per_leg_force": -5}"#,
             r#"{"capacity_exponent": -1}"#,
+            r#"{"legs": {"MDL_X": {"top_speed_kmh": 70, "torque_scale": 0}}}"#,
+            r#"{"legs": {"MDL_X": {"top_speed_kmh": 70, "torque_scale": -3}}}"#,
         ] {
             let config: Config = serde_json::from_str(text).unwrap();
             assert!(config.normalise().is_err(), "{text} must be rejected");
