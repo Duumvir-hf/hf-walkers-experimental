@@ -107,6 +107,11 @@ const BODY_JOINTS: usize = 0x230;
 const BODY_LOGIC: usize = 0x3c4;
 /// The body's own b2 body (`Body+0x178`).
 const BODY_B2: usize = 0x178;
+/// `b2Body+0x04`: the flag word (`0x02` = awake) - `hf_notes/docs/findings/physics/box2d-struct-layouts.md`.
+const B2_FLAGS: usize = 0x04;
+const B2_FLAG_AWAKE: u32 = 0x02;
+/// `b2Body+0xAC`: the sleep timer box2d counts up toward `autoSleep`.
+const B2_SLEEP_TIME: usize = 0xac;
 /// The part's mesh bounding box: centre (`+0x210/+0x214`) and width/height (`+0x218/+0x21c`), in
 /// part-local coordinates (`Body_ComputeMeshBounds 0x140054720`).
 const BODY_MESH_CENTRE: usize = 0x210;
@@ -1229,6 +1234,37 @@ pub(crate) fn pin_foot(part: usize, shift: Vec2, plant: Vec2) -> bool {
     // SAFETY: the part belongs to the probed creature and has its own b2 body.
     unsafe { battle::move_body(part, world.x + dx, world.y + dy) };
     true
+}
+
+/// Keeps a part's b2 body awake.
+///
+/// A settled rig falls asleep under box2d's `autoSleep` (0.5 s under the thresholds), and **nothing this
+/// stage does wakes it**: `Joint_SetMotor` does not, and neither does reading a joint. box2d's `Solve`
+/// skips an island whose bodies are asleep and `Advance` does not integrate a sleeping body, so a trot
+/// that has stood still stops answering its own servo - the hull froze mid-pose for the rest of the
+/// battle in the 2026-12-09 12:05 log (identical `a1`/`j1` to three decimals for eight seconds with the
+/// servo still asking for 1.3 degrees).
+///
+/// b2's own `SetAwake` also walks every contact and joint of the body; setting the `awake` flag and
+/// clearing the sleep timer is what a mod can do from outside. box2d rewrites the island bit every step
+/// and rewrites the timer from the body's motion, which is why this is not a `SetAwake` replacement for
+/// a body that must start *moving* - it is one that keeps an existing island being solved.
+pub(crate) fn wake_body(part: usize) {
+    // SAFETY: the caller passes a part of the armed creature whose b2 body it already used this frame,
+    // so no `VirtualQuery` is spent here (a guard per body per frame was the overlay's lag).
+    unsafe {
+        let b2 = mem::read::<usize>(part + BODY_B2);
+        if b2 == 0 {
+            return;
+        }
+
+        let flags = mem::read::<u32>(b2 + B2_FLAGS);
+        if flags & B2_FLAG_AWAKE == 0 {
+            mem::write_u32(b2 + B2_FLAGS, flags | B2_FLAG_AWAKE);
+        }
+
+        mem::write_f32(b2 + B2_SLEEP_TIME, 0.0);
+    }
 }
 
 /// Zeroes a part's b2 velocity, so a planted foot stays where it is planted.

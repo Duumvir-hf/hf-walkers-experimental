@@ -428,6 +428,12 @@ pub(crate) fn tick(config: &'static config::Config, dt: f32) {
     // The hull's own angle since arming: the thigh cone is measured in the hull's frame, and the tip
     // guard asks how far it has rolled since it stood up.
     let hull_angle_now = hull_angle(walk.creature).unwrap_or(0.0);
+    // The hull is the body everything else hangs from, so it is kept awake too (see `gait::wake_body`).
+    // SAFETY: the trot only exists for a live creature, which the frame-angle read above already used.
+    let frame = unsafe { crate::battle::root_part(walk.creature) };
+    if frame != 0 {
+        gait::wake_body(frame);
+    }
     let hull_delta = gait::wrap_angle(hull_angle_now - walk.angle_start);
     // The pitch the holds correct is measured against the **feet** by default, not against the arming
     // attitude: the spawn places the hull level from its lowest point, so on sloping or broken ground
@@ -1576,6 +1582,35 @@ fn foot_hold_rates(
     (hip_joint.is_finite() && knee_joint.is_finite()).then_some((hip_joint, knee_joint))
 }
 
+/// How closely the wish must lie **along the leg** before the hip may be released to reach it.
+///
+/// The push branch exists because lowering a foot with the hip held pushes the hull up instead: with the
+/// hip free, extending the knee drops the foot. That only works while the wish is in the leg's own
+/// direction. With a wish out to the side - the first stance now stands under the hip, which is ~25 units
+/// inward of the gear's L pose - a free hip can only fold and unfold, never swing in, so the foot never
+/// arrives, `support` stays 0, and the hull sinks onto that pair (2026-12-09, 12:05 log, battle two:
+/// `rise` fell 15.6 units over 28 s with the back pair `FREE`, feet 10 units in the air, `err 25`).
+/// The cosine of the angle between `foot - hip` and `wish - hip` is the test: 0.95 is about 18 degrees.
+const FOOT_PUSH_ALIGNMENT: f32 = 0.95;
+
+/// Whether `target` lies within [`FOOT_PUSH_ALIGNMENT`] of the leg's own direction from `hip`.
+fn wish_along_the_leg(hip: Vec2, foot: Vec2, target: Vec2) -> bool {
+    let leg = Vec2 {
+        x: foot.x - hip.x,
+        y: foot.y - hip.y,
+    };
+    let want = Vec2 {
+        x: target.x - hip.x,
+        y: target.y - hip.y,
+    };
+    let lengths = leg.x.hypot(leg.y) * want.x.hypot(want.y);
+    if !(lengths > 0.0) {
+        return false;
+    }
+
+    (leg.x * want.x + leg.y * want.y) / lengths >= FOOT_PUSH_ALIGNMENT
+}
+
 /// Whether a foot that has landed is far enough from the hip to carry the hull.
 ///
 /// The counterpart of [`PLANT_MIN_EXTENSION`] for a landing: a foot that came down folded under the
@@ -2050,6 +2085,10 @@ fn drive(
     let Some(pose) = gait::ik_pose(leg.assembly, leg.ik) else {
         return report;
     };
+    // The legs and the hull are kept awake here, where their bodies were just read: box2d's `autoSleep`
+    // otherwise stops a settled trot from answering its own motors (see `gait::wake_body`).
+    gait::wake_body(leg.assembly.thigh);
+    gait::wake_body(leg.assembly.calf);
     report.hip = pose.hip;
     report.a1 = pose.a1;
     report.a2 = pose.a2;
@@ -2155,8 +2194,11 @@ fn drive(
     // instead of dropping the foot (2026-12-08: the front half of a walker went 14 units up during the
     // arming settle, its legs stretched forward with `clr` 4 -> 14, while the back pair held). The rest
     // pose is not a reach, so it is allowed.
-    let pushing =
-        stance && !in_contact && !resting && target.y > live_foot.map_or(f32::NAN, |foot| foot.y);
+    let pushing = stance
+        && !in_contact
+        && !resting
+        && target.y > live_foot.map_or(f32::NAN, |foot| foot.y)
+        && live_foot.is_none_or(|foot| wish_along_the_leg(pose.hip, foot, target));
     // The hip's motor is the only actuator whose reaction goes straight into the hull: the knee's
     // reaction dies in the thigh/calf pair. So it is released while the other end of the hull has
     // nothing that can stand (otherwise the torque that should drive the walk is a pure rotation over
@@ -2964,6 +3006,21 @@ mod tests {
         );
 
         assert!(moved.0.abs() < 1e-3 && moved.1.abs() < 1e-3, "{moved:?}");
+    }
+
+    #[test]
+    fn the_hip_is_only_released_to_reach_along_the_leg() {
+        let hip = Vec2 { x: 0.0, y: 0.0 };
+        // The arming case: the gear's L pose leaves the foot out to the side and a little down, and the
+        // plant stands under the hip - across the leg, so the hip has to be driven to swing in.
+        let foot = Vec2 { x: 24.0, y: 12.0 };
+        assert!(!wish_along_the_leg(hip, foot, Vec2 { x: 0.0, y: 38.0 }));
+
+        // A wish straight on past the foot: freeing the hip can drop the foot onto it.
+        assert!(wish_along_the_leg(hip, foot, Vec2 { x: 49.0, y: 24.0 }));
+
+        // Degenerate poses never release the hip.
+        assert!(!wish_along_the_leg(hip, hip, Vec2 { x: 0.0, y: 10.0 }));
     }
 
     #[test]

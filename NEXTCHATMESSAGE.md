@@ -67,6 +67,25 @@ v`, no `moved`), raise `torque_scale` - the old 12/4 experiment proved nothing b
 * Log shape to read first: `reach` and the `REACH`/`FREE` flags on the first 10 lines, `a2` (the calf's
   world angle; `0` = horizontal = the deployed L), and `rise`'s dip after arming.
 
+## 2026-12-09 12:05 play check (foot + hip-first plants; two idle screenshots)
+
+Both screenshots are settled idles after 5-10 s and show two different bugs (details in the doc):
+
+1. **Battle two sank 15.6 units**: the hip-first plant put the wish *across* the leg (~25 units inward) and
+   `pushing` freed the hip, which cannot swing a leg sideways - the back pair stayed `FREE` with feet 10
+   units up for the whole battle and the hull sank onto the useful pair. Fixed by
+   `wish_along_the_leg` (release the hip only within ~18 degrees of the leg's own direction).
+2. **Battle one froze**: `a1`/`j1` identical to three decimals for 8 s with `jerk 0`, `gj 0` - box2d
+   `autoSleep`, which `Joint_SetMotor` does not wake. Fixed by `gait::wake_body` (b2 `+0x04` awake bit,
+   `+0xAC` sleep timer) for the hull and every driven thigh/calf per frame. The pin had masked this.
+3. **Both**: the arming sag is gone in the lift (`rise -2.7` settled, feet planted) but the pose is folded
+   (`reach 0.89`, calf horizontal) and the height hold is clipped at the margin. Next levers: the plant's
+   place after the first stance, `torque_scale` (in `foot` mode the motors carry what the pin faked - the
+   old 12/4 test had the pin on), and whether the settled idle should keep `hold` alive.
+4. Lag reported gone; do not chase it. Blackout stays 0.00 idle, and `gj` no longer matches `blackout`
+   (see above) - the accumulator thread is still open.
+5. The test install's DLL could not be replaced (the game was running); `release\` has the new build.
+
 ## Still true / do not regress
 
 * **Medium legs walk correctly** (24.1-unit rig); the user is happy.

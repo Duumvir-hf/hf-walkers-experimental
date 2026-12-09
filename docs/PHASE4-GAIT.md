@@ -2670,6 +2670,46 @@ Watch in the next log: the legs should stand near-vertical at arming (`reach` 0.
 first lines, calf not horizontal), the hull should sag less, and `moved` should start from 0 without the
 hull being walked sideways.
 
+### Two settled idles, two failures: the release deadlock and box2d's sleep (2026-12-09, 12:05 log)
+
+Both screenshots are *idle* poses after 5-10 s of standing, and they are two different failures.
+
+**Battle two, the sunken one (`rise 0 -> -15.6` and still falling at 28 s):** the first plant now stands
+under the hip, which is ~25 units *inward* of the gear's L pose, so the wish lay **across** the leg. The
+`pushing` branch (which frees the hip so extending the knee lowers the foot instead of lifting the hull)
+has no way to swing a leg sideways: the foot stayed 10 units in the air, `err` 25, `support` stayed 0
+(`FREE` on the back pair for the whole battle), so nothing carried that end and the hull sank onto it.
+**Fixed:** the hip is released only while the wish lies along the leg (`wish_along_the_leg`, cosine 0.95,
+~18 degrees). A wish across the leg keeps the hip driven, so the leg swings in and then extends.
+
+**Battle one, the lifted one:** the legs are planted (`clr 0.4`, `err 0.6`) but the pose is folded - thigh
+55 degrees, calf horizontal, back pair `reach 0.89` - and `hold +0.0`, because the height hold's
+correction wants to *lengthen* an already 0.89-reach leg and `stance_wish` clips it. And the whole rig
+then **freezes**: every `a1`/`a2`/`j1`/`j2` identical to three decimals for eight seconds with `jerk 0`,
+`gj 0`, `peak 0`, while the servo is still asking for 1.3 degrees of hip.
+
+**Correction (user, with the full-screenshot markers): the wide stance itself is intentional.** This rig
+is designed with its hips far apart and its legs standing *outward*, and the wish/plant/foot markers sit
+together at both feet, so what reads as "sprawled" is the ship's own stance and no defect at all. What is
+still wrong is the **height**: the same rig settles at `rise -2.7` in one battle and `-15.6` in the next,
+and the frozen trace above is the settled state, not a transient. The first-plant change is therefore kept
+for one reason only - arming at `reach 0.87-0.90` leaves the joystick's own holds no room to correct
+height (`stance_wish` clips them), while 0.70-0.75 does - and not because the pose looked wrong.
+
+That is **box2d's `autoSleep`**: a settled island stops being solved, and *nothing this stage does wakes
+it* - `Joint_SetMotor` does not, reading a joint does not. So the trot answered nothing until something
+external moved the bodies. (The pin masked this: `safeSetBodyPosition` on the calves every frame kept
+touching the rig.)
+**Fixed:** `gait::wake_body` sets the b2 `awake` flag and clears the sleep timer for the hull and every
+driven thigh/calf each frame (`b2Body+0x04` bit `0x02`, `+0xAC`). No `readable` guard is spent on it: the
+bodies were read a line earlier, and a `VirtualQuery` per body per frame is the overlay's old lag.
+
+Open from that log: the settled pose is still folded (`reach 0.89`, calf horizontal) and 2.7 units low, and
+the height hold cannot correct it because the plant is already at the margin. The next lever is where the
+plant sits *after* the first stance (the hull moved 1.7 in x and sank 2.7 while the plant is fixed), or
+`torque_scale` - in `foot` mode the motors carry what the pin used to fake, and the old "12/4 changes
+nothing" test ran with the pin on, so it proved nothing.
+
 ## Damage and failure
 Legs are ordinary damageable parts.
 A destroyed thigh/calf breaks its chain; the controller drops that chain and keeps the rest walking,
