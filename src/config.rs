@@ -57,8 +57,6 @@
 //!     "stance_pull": 13.2,
 //!     "stance_lift": 0.0,
 //!     "stance_pin": true,
-//!     "stance_hold": "pin",
-//!     "stance_freeze": true,
 //!     "height_gain": 0.6,
 //!     "height_rate_gain": 1.0,
 //!     "max_rise": 3.0,
@@ -113,10 +111,7 @@
 //!   its plant over one stance (the stroke: the hull moves the other way; it scales with the leg and
 //!   `duty * stride` makes one stance advance the hull one stride per cycle), `stance_lift` is an
 //!   optional vertical squat (`0` is the default: raising the wish lowers the hull), `stance_pin`
-//!   teleports the foot back onto its plant every frame, `stance_hold` picks how a planted foot is
-//!   held (`pin`: that teleport plus `stance_freeze`'s velocity zero; `foot`: no body writes at all,
-//!   the joint motors are given the rates that keep the foot's world point still), `stance_freeze`
-//!   zeroes that foot's b2 velocity every frame as well, `height_gain`/`pitch_gain` are the two
+//!   teleports the foot back onto its plant every frame, `height_gain`/`pitch_gain` are the two
 //!   stance holds (the hull's gap above the ground and its angle since arming, both through where a
 //!   stance leg wants its foot), `pitch_rate_gain` adds the hull's rate of pitch to that hold,
 //!   `height_rate_gain` adds its rate of rise, and
@@ -360,24 +355,6 @@ impl Default for Config {
     }
 }
 
-/// How a stance foot is held where it was planted.
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
-#[serde(rename_all = "lowercase")]
-pub(crate) enum StanceHold {
-    /// Write the calf's own body back onto its plant every frame (and, with [`Gait::stance_freeze`],
-    /// zero its velocity). The original actuator: box2d's position correction drags the hull through
-    /// the joints, so the hull follows a teleport at the frame rate.
-    #[default]
-    Pin,
-    /// No body writes at all: the two joint motors are given the rates that cancel the hull's own
-    /// motion at the foot, so the leg holds its foot with motor force the way a real limb does.
-    ///
-    /// This is what the engine can do natively and what the pin was standing in for. The hull moves only
-    /// from forces the solver produces, and a motor that runs out of torque simply lets the foot slip
-    /// instead of the hull being yanked.
-    Foot,
-}
-
 /// What the pitch hold measures the hull's angle **against**.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
 #[serde(rename_all = "lowercase")]
@@ -484,22 +461,6 @@ pub(crate) struct Gait {
     ///
     /// The velocity freeze alone only damps the creep; the pin is the hard clamp.
     pub(crate) stance_pin: bool,
-    /// How a planted foot is held: [`StanceHold::Pin`] (the default) or [`StanceHold::Foot`].
-    ///
-    /// `foot` is the root-cause path: it writes no body position or velocity, and instead gives the two
-    /// joint motors the rates that keep the foot's world point still while the hull moves over it. With
-    /// it, [`Self::stance_pin`] and [`Self::stance_freeze`] are not used at all.
-    pub(crate) stance_hold: StanceHold,
-    /// Zero a planted foot's b2 velocity every frame, the other half of [`Self::stance_pin`].
-    ///
-    /// The freeze removes the whole velocity the step left on the foot, so on a heavy leg it is a
-    /// per-frame velocity step of tens of units per second, and the reaction lands on the hull.
-    /// The game reads exactly that: its G-force blackout is fed the **change** of the hull's velocity
-    /// per frame, divided by the frame length (`combatEvents` differences `creature+0x1854`, which
-    /// `Creature_CalculateStats` copies from the frame part's `+0x130`), and its gain beats its decay
-    /// above ~89 units per second squared - a velocity change of 0.9 units per second at 100 fps.
-    /// `false` keeps the pin teleport and leaves the foot's velocity alone.
-    pub(crate) stance_freeze: bool,
     /// How strongly a stance leg's target rises when the hull has dropped below its arming height.
     ///
     /// In game units of target height per unit of hull height error. The stroke drags the hull up as
@@ -612,8 +573,6 @@ impl Default for Gait {
             stance_pull: 13.2,
             stance_lift: 0.0,
             stance_pin: true,
-            stance_hold: StanceHold::default(),
-            stance_freeze: true,
             height_gain: 0.6,
             height_rate_gain: 0.0,
             max_rise: 3.0,

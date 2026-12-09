@@ -53,8 +53,6 @@
     "stance_pull": 13.2,
     "stance_lift": 0.0,
     "stance_pin": true,
-    "stance_hold": "pin",
-    "stance_freeze": true,
     "height_gain": 0.6,
     "height_rate_gain": 1.0,
     "max_rise": 3.0,
