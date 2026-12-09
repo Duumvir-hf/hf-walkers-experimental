@@ -1,8 +1,23 @@
-# hf_walkers — THE BLACKOUT'S INPUT IS NOT WHAT WE MEASURE; THE WISH FLIP IS THE HOLDS' D TERMS. Resume note (2026-12-09, after the 11:43 log)
+# hf_walkers — RESTORED to the 2026-12-08 14:31 build. Resume note
 
-**Read `docs/PHASE4-GAIT.md`'s last 3 `###` sections (the newest is *The wish flips every frame, and
-`jerk` says the hull does not*); this file is the resume. `AGENTS.md` is stale (user says it is for other
-people's LLMs), and its "too slow" section is settled: do not chase speed.**
+**STATE (2026-12-09 12:40): the tree is `a46d1d1`'s (`src/`, `release/`), installed in `163 Highfleet` as
+DLL `D24AB929DC0E3FDB8DE903566869EB55826CAD68D186F9EDD930D10C266D901D` (622 080 B, 147 tests). The
+installed `walkers.json` has the two new keys removed (`stance_hold`, `stance_freeze`) because this build
+rejects unknown keys.** Everything below describes the 12-09 attack that was then **reverted** - read it as
+research, not as state, and re-apply one piece at a time with the small rig tested first:
+`218efa7` (jerk + stance_freeze), `88dcf6a` (filtered hold rates + gv/gj/bv), `b95f088` (foot hold),
+`d069591` (first plant under the hip), `9bc7fac` (wake + push alignment).
+
+**Why it was reverted:** `stance_hold: "foot"` writes no body, and the joint motors cannot plant a foot
+5.6 units above its plant on a 24-unit leg, so every leg read `FREE` from the first frame and the hull
+pitched onto one pair (12:31 log: `rise 0 -> 9.7`, pitch follows it, rear `reach 0.74 -> 0.21`, `moved`
+never changes). The first-plant change then put the wish *across* the leg on the big rigs, where a freed
+hip cannot swing. **The teleport pin is the actuator at this stage's torque**; replacing it needs a real
+foothold (a joint), not a velocity servo.
+
+Read `docs/PHASE4-GAIT.md`'s last 8 `###` sections for the history; this file is the resume. `AGENTS.md`
+is stale (user says it is for other people's LLMs), and its "too slow" section is settled: do not chase
+speed.
 
 ## State
 
