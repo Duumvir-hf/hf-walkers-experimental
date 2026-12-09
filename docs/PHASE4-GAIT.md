@@ -2374,6 +2374,43 @@ standing trot should show `hold +0.0` on every leg with `j1`/`j2` *not moving* f
 the lock latches. If the shake persists while standing, the numbers to send are `hold`, `rise` and `pitch`
 over four consecutive frames.
 
+### The blackout is not this mod's, and the pin was sitting on its threshold (2026-12-09, after the 07:08 log)
+
+User: *"it's still presumably shaking, it's just extremely subtle at 100 fps. the blackout effect is still
+there."*
+
+**The blackout is `highfleet-qol`'s `enable_g_force_blackout`, and the installed `qol.json` has it `true`.**
+qol's `frame_time/blackout.rs` documents the mechanic it scales: *the game raises the blackout overlay once
+per frame from the distance the player's hull moved since the previous frame, divided by the frame length*
+- hull speed - and adds `min(speed² / 800000, 0.02)` per vanilla frame against a 0.5/s decay. So the gain
+saturates at `speed² >= 16000` = **126 u/s**, and anything above **~89 u/s** accumulates. It is a
+**per-frame velocity spike**, not sustained motion: one frame where the hull's position jumps 1 unit at
+100 fps is exactly 100 u/s.
+
+And the mod's own actuator sat on that number: **`PIN_MAX_STEP` was `1.0`** - one unit per frame, the pin's
+correction cap, which at 100 fps is exactly 100 u/s, above the accumulation threshold. The pin is the thing
+that drives the hull (it teleports the calf and box2d drags the frame), so a stance that has to pull a
+drifting foot home **every** frame feeds the blackout by itself, whatever the module is doing.
+
+Two changes:
+
+* **`PIN_MAX_STEP` 1.0 -> 0.5**: 50 u/s at 100 fps, still fourteen times the fastest gait, and the hull's
+  per-frame jerk from the pin is halved (the gain is quadratic in it, so a quarter of the fill).
+* **the frame line ends with `peak N u/s`**: the largest single-frame hull speed since the last line -
+  exactly the quantity the blackout is fed. A shake that darkens the screen has to show up there.
+
+The installed `qol.json` was switched to `enable_g_force_blackout: false` (the previous file is kept as
+`qol.json.before-walker-blackout`). A walker standing in a field has no manoeuvre to warn about, and that
+key only removes the gain, leaving the game's own decay - flip it back if the breathing sounds are wanted.
+
+147 tests, DLL `F0452F67...CF70BEE6` (624 640 B). Shipped config unchanged.
+
+Watch in the next log: **`peak`** on a standing trot. Above ~90 the game would darken (with the walker's
+blackout off it will not, but it says the hull is being kicked); 5-20 means the "shake" is at the frame's
+noise floor and nothing in the game can read it as g. If `peak` is high while standing, the next job is
+finding which actuator does it - pin, strut sync, or the idle lock's limit stops - and the numbers to send
+are `peak` together with `hold`, `rise` and `clr` on all four legs.
+
 ## Damage and failure
 Legs are ordinary damageable parts.
 A destroyed thigh/calf breaks its chain; the controller drops that chain and keeps the rest walking,

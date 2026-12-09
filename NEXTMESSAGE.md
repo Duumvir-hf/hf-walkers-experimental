@@ -1,7 +1,43 @@
-# hf_walkers — patch #6 is BUILT, awaiting the play check (2026-12-09, after the 06:56 log)
+# hf_walkers — patch #7 is BUILT, awaiting the play check (2026-12-09, after the 07:08 log)
 
-**State: one build installed, not played. Read the last six `###` of `docs/PHASE4-GAIT.md` (the
+**State: one build installed, not played. Read the last seven `###` of `docs/PHASE4-GAIT.md` (the
 authority) first; this file is the resume note.** `AGENTS.md` is stale on purpose.
+
+## The blackout is qol's, not this mod's
+
+`highfleet-qol`'s `enable_g_force_blackout` (was `true` in the installed `qol.json`, now switched to
+`false`, backup `qol.json.before-walker-blackout`). qol's own docs describe the mechanic it scales: the
+game adds `min(hull_speed²/800000, 0.02)` per frame against a 0.5/s decay - saturates at **126 u/s**,
+accumulates above **~89 u/s** - from *the hull's distance moved since the previous frame / frame length*.
+So it is a per-frame velocity spike, not sustained motion. **`PIN_MAX_STEP` was 1.0 = exactly 100 u/s at
+100 fps**, i.e. the pin could feed it by itself; now 0.5 (= 50 u/s, still 14x the gait).
+
+## Patch #7
+
+* `PIN_MAX_STEP` 1.0 -> 0.5.
+* Frame line gains **`peak N u/s`**: the largest single-frame hull speed since the last line, i.e. exactly
+  the blackout's input. This is the instrument that settles "is it shaking" objectively.
+
+DLL `F0452F67AEF929DE59346CF241421846FF4CF14647FD6AE866AC09A2CF70BEE6` (624 640 B), 147 tests, in
+`release\Modloader\mods\` + `163 Highfleet\Modloader\mods\`. Shipped config unchanged. Also set
+`enable_g_force_blackout: false` in the **installed** `163 Highfleet\Modloader\config\qol.json`.
+
+## What the next log has to answer
+
+1. **`peak`** on a standing trot: > ~90 = the hull is genuinely being kicked (and the next job is finding
+   which actuator: pin, per-frame strut sync, or the idle lock's limit stops); 5-20 = the shake is at the
+   noise floor and nothing in the game can read it as g.
+2. Does the frame rate stay normal with `draw_targets: true` (the overlay cache)?
+3. If `peak` is high, send `peak` with `hold`, `rise` and `clr` for all four legs, plus whether the legs
+   are ` idle`-locked at the time.
+
+## Open, in order
+
+1. Tilted arming (place the hull at the feet line) - offered, not implemented; the real fix for the
+   146-unit `Seva_walker` hull (needs a 55-body rotation write at arming).
+2. Wide-rig articulation (spawn_clearance down / gains down / longer legs).
+3. `pitch_rate_gain` 3.0 -> 1.5 if the couple still rocks while walking.
+
 
 ## 06:56 log: lag + shaking
 
